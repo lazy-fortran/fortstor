@@ -424,7 +424,7 @@ contains
     integer, intent(in) :: a, b
     logical :: r
     integer :: i
-    integer(int64), parameter :: top = -9223372036854775807_int64 - 1
+    integer(int64), parameter :: top = ishft(1_int64, 63)
     r = .false.
     do i = 1, 4
       if (v(a)%h(i) == v(b)%h(i)) cycle
