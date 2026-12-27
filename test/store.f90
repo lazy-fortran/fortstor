@@ -6,14 +6,15 @@ program test_store
   use byte_numbers, only: put_number, are_equal
   use values, only: put_value, start_value, add_to_value, end_value, read_value, value_size, value_hash, find_value, v, kind_pieces
   use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, inline, key_limit, rest_limit
-  use key_pages, only: by_password, by_recovery, make_recovery_key, memory_blocks
+  use key_pages, only: by_password, by_recovery, by_key, make_recovery_key, memory_blocks
+  use packs, only: domain_key
   use store, only: make_store, open_store, set_name, remove_name, find_name, name_at, commit, sum_up, change_number, names_value
   use cleaning, only: start_cleaning, clean
   use regions, only: free_regions, room_left
   use checks, only: check, note
   implicit none
   integer, parameter :: names = 12
-  character(len=1) :: password(9), recovery(32)
+  character(len=1) :: password(9), recovery(32), key(32)
   character(len=9), parameter :: word = 'open says'
   integer :: seed(names), proposed(names)            ! 0: the name does not exist. The content follows from the seed
   integer(int64) :: time = 1000
@@ -38,7 +39,12 @@ program test_store
     seed(i) = 0
   end do
   call open_again(by_password)
+  key = domain_key
   call open_again(by_recovery)
+  call open_again(by_key)
+  key(32) = achar(ieor(ichar(key(32)), 1))
+  call open_store(by_key, key, 32, is_right, is_done)
+  call check(.not. is_done, 'a wrong key opens nothing')
   password(1) = 'O'
   call open_store(by_password, password, 9, is_right, is_done)
   call check(.not. is_right, 'a wrong password is refused')
@@ -138,6 +144,7 @@ contains
     integer, intent(in) :: kind
     if (kind == by_password) call open_store(kind, password, 9, is_right, is_done)
     if (kind == by_recovery) call open_store(kind, recovery, 32, is_right, is_done)
+    if (kind == by_key) call open_store(kind, key, 32, is_right, is_done)
     call check(is_right, 'the key opens the store')
     call check(is_done, 'the store is whole')
     call compare('content after opening')

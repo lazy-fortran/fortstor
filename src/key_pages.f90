@@ -10,9 +10,10 @@ module key_pages
   use argon2, only: derive_key
   implicit none
   private
-  public :: write_keys, open_keys, make_recovery_key, memory_blocks, by_password, by_recovery, recovery_length
+  public :: write_keys, open_keys, make_recovery_key, memory_blocks, by_password, by_recovery, by_key, recovery_length
 
   integer, parameter :: by_password = 1, by_recovery = 2, lock_size = 128, recovery_length = 32
+  integer, parameter :: by_key = 3     ! the secret is the key itself, from a program that had opened the store
   integer, parameter :: passes = 3, most_passes = 100, most_blocks = 1048576
   integer :: memory_blocks = 65536     ! of 1 KiB for new locks, the second choice of RFC 9106. Tests take less
   integer(int64), allocatable :: memory(:)
@@ -90,7 +91,9 @@ contains
     type(gcm_key) :: k
     integer(int64) :: passes_there, blocks_there
     integer :: place, at
-    is_valid = .false.
+    is_valid = kind == by_key .and. length == size(key)
+    if (is_valid) call copy_part(secret, 1, key, 1, length)
+    if (kind == by_key) return
     do place = 0, 1
       call read_disk(place*region_size + unit, page, is_valid)
       if (is_valid) is_valid = page(1) == 'f' .and. page(4) == 'k' .and. page(8) == '1'
