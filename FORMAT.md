@@ -73,7 +73,7 @@ Suite 1 takes 32 zero bytes as the key of the domain.
 
 - **No nonce repeats**, because every envelope has its own salt and so its own key. An interrupted envelope is never continued but written again with a new salt.
 - **The key check** tells a wrong key from damage and binds the envelope to one key.
-- **Suite 1 has no secrets.** It is for caches and tests. A domain with a key refuses envelopes of suite 1.
+- **Suite 1 has no secrets.** It notices mistakes and faults, no attacker, since anyone can compute its tags and key check. It is for caches and tests. A domain with a key refuses envelopes of suite 1.
 - **Size and kind** are readable, and with them how much changes when. Content, names, hashes and sizes of single values are not.
 
 ## Values and pieces
