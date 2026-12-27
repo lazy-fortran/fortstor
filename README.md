@@ -1,18 +1,30 @@
 # fortstore
 
 A store for Fortran programs: values found by their hash, sorted maps of them, and names that change together or not at all. It works embedded in a program, without a server.
-[fx](https://github.com/lazy-fortran/fx) and [dat](https://github.com/lazy-fortran/dat) will keep their data in it, and [FortOS](https://github.com/lazy-fortran/fortos) uses it instead of a file system.
+[FortOS](https://github.com/lazy-fortran/fortos) keeps the files of its Linux programs in it, [fx](https://github.com/lazy-fortran/fx) and [dat](https://github.com/lazy-fortran/dat) will keep their data there.
 
-State: the [format](FORMAT.md) is written and checked by a reader and writer in Python. The library in Fortran does not exist yet.
+State: the library works on a bare disk, always encrypted. Its bytes are defined in [FORMAT.md](FORMAT.md) and read by an independent program in Python.
+
+| Module in `src` | |
+|---|---|
+| `store.f90` | names, changes, start records: `make_store`, `open_store`, `set_name`, `commit`, `sum_up` |
+| `cleaning.f90` | gives back the place of what nothing leads to any more |
+| `maps.f90`, `values.f90` | sorted maps and values, each found by its hash |
+| `packs.f90`, `regions.f90` | where they stand on the disk, and the blocks read last |
+| `key_pages.f90`, `argon2.f90` | the key under a password and a recovery key |
+| `envelopes.f90`, `gcm.f90` | encryption |
+
+It is written in [F1](https://github.com/lazy-fortran/ffc/blob/main/docs/f1.md) and has one store per program. The program supplies the module `store_disk` with the disk and random numbers,
+[`test/disk_in_memory.f90`](test/disk_in_memory.f90) is an example. `processor_x86_64.a2` makes use of the instructions of the processor for encryption, `processor_none` does without.
 
 ```sh
-python3 test/format.py check              # needs the package cryptography
-python3 test/format.py show test/example
+make -j -O test     # needs gfortran, git, python3 with cryptography. Downloads FortOS at a fixed commit for F1
 ```
+
+The tests cut the power at random moments, also with a disk that writes in another order, and compare with the state that has to be there.
 
 | Next | |
 |---|---|
-| 1 | library: envelope in suite 1, packs, index, maps, changes. Used by fx for many small results |
-| 2 | encryption, with fortcrypt |
-| 3 | removal of values, pieces |
-| 4 | several places |
+| 1 | a store in files, for fx |
+| 2 | compression |
+| 3 | several places |
