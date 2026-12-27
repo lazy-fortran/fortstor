@@ -441,7 +441,7 @@ contains
     call write_start(time, is_done)
   end subroutine make_store
 
-  subroutine open_store(kind, secret, length, is_right, is_done) ! kind: by_password or by_recovery
+  subroutine open_store(kind, secret, length, is_right, is_done) ! kind: by_password, by_recovery or by_key
     integer, intent(in) :: kind, length
     character(len=1), intent(in) :: secret(:)
     logical, intent(out) :: is_right, is_done        ! is_done is false if something is damaged
