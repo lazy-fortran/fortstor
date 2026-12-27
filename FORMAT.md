@@ -3,7 +3,7 @@
 A store keeps values, sorted maps of them, and names that change. This document defines its bytes. A program that follows it can read a store without this library.
 [STORE.md of FortOS](https://github.com/lazy-fortran/fortos/blob/main/design/STORE.md) says why it is built this way.
 
-State: draft. [`test/format.py`](test/format.py) writes and reads this format and made the [example](#example). The first library version may still change it, then it is fixed.
+State: draft. [`test/format.py`](test/format.py) writes and reads this format and made the [example](#example). It also reads what the library writes on a bare disk.
 
 | Requirement | Met by |
 |---|---|
@@ -79,7 +79,7 @@ Suite 1 takes 32 zero bytes as the key of the domain.
 ## Values and pieces
 
 A value is a sequence of bytes, and its name is their hash. Up to 1 MiB it is one record. A larger one is cut into pieces, and its record is the list of them,
-each with hash (32 bytes) and size. Pieces are values themselves.
+each with hash (32 bytes) and size. Pieces are values themselves. If there is only one piece, the value is this piece and has no list.
 
 A piece ends after its byte number `i`, counted from 1, at the first place where
 
@@ -143,6 +143,19 @@ So two maps with the same entries are the same value, in whatever order they cam
 
 `removed` appears in maps that are joined with others: in the map of names, and in a map of changes to another one. It remains until all places know it.
 
+## Folder
+
+A folder of files is a map from names to entries. A folder in it is a map of its own, so a change makes new nodes only on the way up to the root, and equal folders are stored once.
+
+| Bytes | What follows the key |
+|---|---|
+| 0-7 | type and rights as `st_mode` of [inode(7)](https://man7.org/linux/man-pages/man7/inode.7.html) |
+| 8-15 | time of the last change in nanoseconds since 1970 |
+| 16-23 | size in bytes, 0 for a folder. For a device its number |
+| 24- | inline: the bytes themselves, if there are at most 72. Otherwise the kind is hash, and here is the hash of the content or of the map of the folder |
+
+The bytes of a symbolic link are its target.
+
 ## Change
 
 A change is one envelope in the log. Its number is one more than that of the change before. Its content has at most 1 MiB, larger values belong into packs.
@@ -162,8 +175,9 @@ The items follow, each starting at a multiple of 8 with its kind and the size of
 | 1 value | the bytes. Small values need no pack at first |
 | 2 pack is there | hash of the pack, its address |
 | 3 pack is gone | hash of the pack |
-| 4 name | one entry in the form of a map. Inline: kind of what it names (8 bytes: 1 value, 2 map) and hash. `removed`: nothing follows the key |
+| 4 name | one entry in the form of a map. Inline: kind of what it names (8 bytes: 1 value, 2 map, 3 [folder](#folder)) and hash. `removed`: nothing follows the key |
 | 5 the log goes on | [address](#bare-disk) of the next change, only on a bare disk |
+| 6 list | hash of a value and its list of pieces |
 
 A change is valid if all its tags are right, its number follows and it names the change before. It takes effect as a whole.
 
@@ -221,14 +235,31 @@ A new envelope goes behind the last one if it fits, otherwise into a free region
 
 The *address* of an envelope is its first byte, counted from the start of the store, which is a multiple of 64 MiB. Where the hash is the name of a file, the address is 0.
 
-**Start records.** They lie at the start of regions 0 and 1. The rest of these two regions is unused. A store on a bare disk has one domain in version 1.
+**Start records.** They lie at the start of regions 0 and 1. Behind each, at byte 4096 of the region, stands the same [key page](#key-page). The rest of these two regions is unused.
+A store on a bare disk has one domain in version 1.
 
-**Log.** The start record names the place of the next change. The last 4096 bytes of a region of the log are kept free for a change with a single item of kind 5. It is written when the next change does not fit before them,
-and names a free region, where the log goes on. The sync that confirms a change covers this one too.
+**Log.** The start record names the place of the next change. The log goes on in another region only together with a start record: when half of a region is full, a change with a single item of kind 5 names a free region,
+then the new start record names it too. So whoever has to use the older record still finds the way.
 
 - Old changes in a reused region have smaller numbers and other key checks, so a region needs no clearing.
 - If the change of kind 5 is torn, the log ends before it, and the next writer writes it again.
-- The search for a later valid change after a crash ends with the region.
+- Each change is confirmed before the next one begins. So the search for a later valid change after a crash may end 2 MiB behind the end of the log.
+
+### Key page
+
+4096 bytes: the text `fstkeys1`, the number of locks (8 bytes), and from byte 128 the locks, each with 128 bytes. Each lock holds the key of the domain, sealed under another secret.
+
+| Bytes | Lock |
+|---|---|
+| 0-7 | kind: 1 password, 2 recovery key |
+| 8-15 | passes of Argon2id ([RFC 9106](https://www.rfc-editor.org/rfc/rfc9106)) |
+| 16-23 | its memory in KiB |
+| 24-39 | salt |
+| 40-51 | nonce |
+| 52-63 | 0 |
+| 64-111 | the key and its tag: AES-256-GCM with the 32 bytes of Argon2id, one lane, for the secret. Bytes 0-63 are authenticated with it |
+
+The recovery key has 32 letters of `0123456789abcdefghjkmnpqrstvwxyz`, which are 160 random bits.
 
 ## Example
 
@@ -257,8 +288,10 @@ and compares what a reader finds. Measured there:
 ## Open
 
 - Measure sizes of blocks, pieces and nodes with real data before version 1 is fixed.
-- File that holds the key of a domain under a passphrase, a security key or a chip.
+- The key of a domain under a security key or a chip, and in a store of files.
 - Proof that a store was not set back to an older state: the latest number, signed, at a second place.
+- Compression: one more kind of record in a table, with the size of the value and its compressed bytes. The name stays the hash of
+  the value as it is, so equal parts are still found, and the compressed bytes are sealed like all others.
 - Values above 1.6 TB, whose list of pieces does not fit into one pack.
 - The hash of one large value uses one core, about 2 GB/s.
 - Several places: home of a name, branches, copies and parity of packs.

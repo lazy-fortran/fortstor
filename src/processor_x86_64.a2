@@ -1,0 +1,406 @@
+! Encryption (gcm.f90) and the work for passwords (argon2.f90) with the instructions that processors have for it.
+! Arguments stand on the stack as described in docs/f1.md of ffc.
+! Sources: Intel's manual, volume 2, AESENC and PCLMULQDQ. Gueron, Kounavis, Carry-Less Multiplication and Its Usage for
+! Computing the GCM Mode (Intel 2010), for the multiplication and the reduction. RFC 9106, 3.5 and 3.6, for the last procedure.
+
+:x_can_seal                             ! t0 = can_seal(): 1 with AES, PCLMULQDQ and SSSE3
+53                                      ! push rbx
+45 31 c0                                ! xor r8d, r8d
+b8 01 00 00 00                          ! mov eax, 1
+0f a2                                   ! cpuid
+81 e1 02 02 08 02                       ! and ecx, 2080202
+81 f9 02 02 08 02                       ! cmp ecx, 2080202
+41 0f 94 c0                             ! sete r8b
+5b                                      ! pop rbx
+return
+
+:x_counter_blocks                       ! call counter_blocks(turn, counter, bytes)
+stack_to t1
+49 8b 79 18                             ! mov rdi, [r9+18]
+48 8b 3f                                ! mov rdi, [rdi]
+49 8b 51 10                             ! mov rdx, [r9+10]
+48 8b 12                                ! mov rdx, [rdx]
+4d 8b 49 08                             ! mov r9, [r9+8]
+49 8b 31                                ! mov rsi, [r9]
+49 8b 49 08                             ! mov rcx, [r9+8]
+48 c1 e9 04                             ! shr rcx, 4
+48 b8 0f 0e 0d 0c 0b 0a 09 08           ! movabs rax, 8090a0b0c0d0e0f
+66 4c 0f 6e f8                          ! movq xmm15, rax
+48 b8 07 06 05 04 03 02 01 00           ! movabs rax, 1020304050607
+66 4c 0f 6e e8                          ! movq xmm13, rax
+66 45 0f 6c fd                          ! punpcklqdq xmm15, xmm13
+b8 01 00 00 00                          ! mov eax, 1
+66 44 0f 6e e8                          ! movd xmm13, eax
+f3 44 0f 6f 32                          ! movdqu xmm14, [rdx]
+66 45 0f 38 00 f7                       ! pshufb xmm14, xmm15
+f3 44 0f 6f 27                          ! movdqu xmm12, [rdi]
+48 83 f9 04                             ! blocks: cmp rcx, 4: four blocks at a time
+0f 82 e6 00 00 00                       ! jb one
+66 41 0f 6f c6                          ! movdqa xmm0, xmm14
+66 41 0f 38 00 c7                       ! pshufb xmm0, xmm15
+66 41 0f ef c4                          ! pxor xmm0, xmm12
+66 45 0f fe f5                          ! paddd xmm14, xmm13
+66 41 0f 6f ce                          ! movdqa xmm1, xmm14
+66 41 0f 38 00 cf                       ! pshufb xmm1, xmm15
+66 41 0f ef cc                          ! pxor xmm1, xmm12
+66 45 0f fe f5                          ! paddd xmm14, xmm13
+66 41 0f 6f d6                          ! movdqa xmm2, xmm14
+66 41 0f 38 00 d7                       ! pshufb xmm2, xmm15
+66 41 0f ef d4                          ! pxor xmm2, xmm12
+66 45 0f fe f5                          ! paddd xmm14, xmm13
+66 41 0f 6f de                          ! movdqa xmm3, xmm14
+66 41 0f 38 00 df                       ! pshufb xmm3, xmm15
+66 41 0f ef dc                          ! pxor xmm3, xmm12
+66 45 0f fe f5                          ! paddd xmm14, xmm13
+b8 10 00 00 00                          ! mov eax, 10
+f3 44 0f 6f 1c 07                       ! round: movdqu xmm11, [rdi+rax*1]: the next key, for all four
+3d e0 00 00 00                          ! cmp eax, e0
+74 1d                                   ! je last
+66 41 0f 38 dc c3                       ! aesenc xmm0, xmm11
+66 41 0f 38 dc cb                       ! aesenc xmm1, xmm11
+66 41 0f 38 dc d3                       ! aesenc xmm2, xmm11
+66 41 0f 38 dc db                       ! aesenc xmm3, xmm11
+83 c0 10                                ! add eax, 10
+eb d6                                   ! jmp round
+66 41 0f 38 dd c3                       ! last: aesenclast xmm0, xmm11: the last round
+66 41 0f 38 dd cb                       ! aesenclast xmm1, xmm11
+66 41 0f 38 dd d3                       ! aesenclast xmm2, xmm11
+66 41 0f 38 dd db                       ! aesenclast xmm3, xmm11
+f3 44 0f 6f 1e                          ! movdqu xmm11, [rsi]
+66 41 0f ef c3                          ! pxor xmm0, xmm11
+f3 0f 7f 06                             ! movdqu [rsi], xmm0
+f3 44 0f 6f 5e 10                       ! movdqu xmm11, [rsi+10]
+66 41 0f ef cb                          ! pxor xmm1, xmm11
+f3 0f 7f 4e 10                          ! movdqu [rsi+10], xmm1
+f3 44 0f 6f 5e 20                       ! movdqu xmm11, [rsi+20]
+66 41 0f ef d3                          ! pxor xmm2, xmm11
+f3 0f 7f 56 20                          ! movdqu [rsi+20], xmm2
+f3 44 0f 6f 5e 30                       ! movdqu xmm11, [rsi+30]
+66 41 0f ef db                          ! pxor xmm3, xmm11
+f3 0f 7f 5e 30                          ! movdqu [rsi+30], xmm3
+48 83 c6 40                             ! add rsi, 40
+48 83 e9 04                             ! sub rcx, 4
+e9 10 ff ff ff                          ! jmp blocks
+48 85 c9                                ! one: test rcx, rcx: the rest one by one
+74 4f                                   ! je done
+66 41 0f 6f c6                          ! movdqa xmm0, xmm14
+66 41 0f 38 00 c7                       ! pshufb xmm0, xmm15
+66 41 0f ef c4                          ! pxor xmm0, xmm12
+66 45 0f fe f5                          ! paddd xmm14, xmm13
+b8 10 00 00 00                          ! mov eax, 10
+f3 44 0f 6f 1c 07                       ! round1: movdqu xmm11, [rdi+rax*1]
+3d e0 00 00 00                          ! cmp eax, e0
+74 0b                                   ! je last1
+66 41 0f 38 dc c3                       ! aesenc xmm0, xmm11
+83 c0 10                                ! add eax, 10
+eb e8                                   ! jmp round1
+66 41 0f 38 dd c3                       ! last1: aesenclast xmm0, xmm11
+f3 44 0f 6f 1e                          ! movdqu xmm11, [rsi]
+66 41 0f ef c3                          ! pxor xmm0, xmm11
+f3 0f 7f 06                             ! movdqu [rsi], xmm0
+48 83 c6 10                             ! add rsi, 10
+48 ff c9                                ! dec rcx
+eb ac                                   ! jmp one
+c3                                      ! done: ret
+
+:x_multiply_blocks                      ! call multiply_blocks(factor, sum, bytes)
+stack_to t1
+49 8b 79 18                             ! mov rdi, [r9+18]
+48 8b 3f                                ! mov rdi, [rdi]
+49 8b 51 10                             ! mov rdx, [r9+10]
+48 8b 12                                ! mov rdx, [rdx]
+4d 8b 49 08                             ! mov r9, [r9+8]
+49 8b 31                                ! mov rsi, [r9]
+49 8b 49 08                             ! mov rcx, [r9+8]
+48 c1 e9 04                             ! shr rcx, 4
+48 b8 0f 0e 0d 0c 0b 0a 09 08           ! movabs rax, 8090a0b0c0d0e0f
+66 4c 0f 6e f8                          ! movq xmm15, rax
+48 b8 07 06 05 04 03 02 01 00           ! movabs rax, 1020304050607
+66 4c 0f 6e e8                          ! movq xmm13, rax
+66 45 0f 6c fd                          ! punpcklqdq xmm15, xmm13
+f3 0f 6f 27                             ! movdqu xmm4, [rdi]
+66 41 0f 38 00 e7                       ! pshufb xmm4, xmm15
+66 44 0f 6f e4                          ! movdqa xmm12, xmm4
+e8 9d 01 00 00                          ! call by_factor
+66 41 0f 6f ec                          ! movdqa xmm5, xmm12
+e8 93 01 00 00                          ! call by_factor
+66 41 0f 6f f4                          ! movdqa xmm6, xmm12
+e8 89 01 00 00                          ! call by_factor
+66 41 0f 6f fc                          ! movdqa xmm7, xmm12
+f3 44 0f 6f 22                          ! movdqu xmm12, [rdx]
+66 45 0f 38 00 e7                       ! pshufb xmm12, xmm15
+48 83 f9 04                             ! four: cmp rcx, 4: four blocks at a time: (sum + b1) f^4 + b2 f^3 + b3 f^2 + b4 f
+0f 82 41 01 00 00                       ! jb single
+66 45 0f ef c0                          ! pxor xmm8, xmm8
+66 45 0f ef c9                          ! pxor xmm9, xmm9
+66 45 0f ef d2                          ! pxor xmm10, xmm10
+f3 0f 6f 0e                             ! movdqu xmm1, [rsi]
+66 41 0f 38 00 cf                       ! pshufb xmm1, xmm15
+66 41 0f ef cc                          ! pxor xmm1, xmm12
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c7 00                       ! pclmullqlqdq xmm0, xmm7
+66 44 0f ef c0                          ! pxor xmm8, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c7 11                       ! pclmulhqhqdq xmm0, xmm7
+66 44 0f ef c8                          ! pxor xmm9, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c7 10                       ! pclmullqhqdq xmm0, xmm7
+66 44 0f ef d0                          ! pxor xmm10, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c7 01                       ! pclmulhqlqdq xmm0, xmm7
+66 44 0f ef d0                          ! pxor xmm10, xmm0
+f3 0f 6f 4e 10                          ! movdqu xmm1, [rsi+10]
+66 41 0f 38 00 cf                       ! pshufb xmm1, xmm15
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c6 00                       ! pclmullqlqdq xmm0, xmm6
+66 44 0f ef c0                          ! pxor xmm8, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c6 11                       ! pclmulhqhqdq xmm0, xmm6
+66 44 0f ef c8                          ! pxor xmm9, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c6 10                       ! pclmullqhqdq xmm0, xmm6
+66 44 0f ef d0                          ! pxor xmm10, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c6 01                       ! pclmulhqlqdq xmm0, xmm6
+66 44 0f ef d0                          ! pxor xmm10, xmm0
+f3 0f 6f 4e 20                          ! movdqu xmm1, [rsi+20]
+66 41 0f 38 00 cf                       ! pshufb xmm1, xmm15
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c5 00                       ! pclmullqlqdq xmm0, xmm5
+66 44 0f ef c0                          ! pxor xmm8, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c5 11                       ! pclmulhqhqdq xmm0, xmm5
+66 44 0f ef c8                          ! pxor xmm9, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c5 10                       ! pclmullqhqdq xmm0, xmm5
+66 44 0f ef d0                          ! pxor xmm10, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c5 01                       ! pclmulhqlqdq xmm0, xmm5
+66 44 0f ef d0                          ! pxor xmm10, xmm0
+f3 0f 6f 4e 30                          ! movdqu xmm1, [rsi+30]
+66 41 0f 38 00 cf                       ! pshufb xmm1, xmm15
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c4 00                       ! pclmullqlqdq xmm0, xmm4
+66 44 0f ef c0                          ! pxor xmm8, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c4 11                       ! pclmulhqhqdq xmm0, xmm4
+66 44 0f ef c8                          ! pxor xmm9, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c4 10                       ! pclmullqhqdq xmm0, xmm4
+66 44 0f ef d0                          ! pxor xmm10, xmm0
+66 0f 6f c1                             ! movdqa xmm0, xmm1
+66 0f 3a 44 c4 01                       ! pclmulhqlqdq xmm0, xmm4
+66 44 0f ef d0                          ! pxor xmm10, xmm0
+e8 8a 00 00 00                          ! call reduce
+48 83 c6 40                             ! add rsi, 40
+48 83 e9 04                             ! sub rcx, 4
+e9 b5 fe ff ff                          ! jmp four
+48 85 c9                                ! single: test rcx, rcx: the rest one by one
+74 1d                                   ! je over
+f3 0f 6f 0e                             ! movdqu xmm1, [rsi]
+66 41 0f 38 00 cf                       ! pshufb xmm1, xmm15
+66 44 0f ef e1                          ! pxor xmm12, xmm1
+e8 15 00 00 00                          ! call by_factor
+48 83 c6 10                             ! add rsi, 10
+48 ff c9                                ! dec rcx
+eb de                                   ! jmp single
+66 45 0f 38 00 e7                       ! over: pshufb xmm12, xmm15
+f3 44 0f 7f 22                          ! movdqu [rdx], xmm12
+return
+66 45 0f ef c0                          ! by_factor: pxor xmm8, xmm8: xmm12 := xmm12 * xmm4
+66 45 0f ef c9                          ! pxor xmm9, xmm9
+66 45 0f ef d2                          ! pxor xmm10, xmm10
+66 41 0f 6f c4                          ! movdqa xmm0, xmm12
+66 0f 3a 44 c4 00                       ! pclmullqlqdq xmm0, xmm4
+66 44 0f ef c0                          ! pxor xmm8, xmm0
+66 41 0f 6f c4                          ! movdqa xmm0, xmm12
+66 0f 3a 44 c4 11                       ! pclmulhqhqdq xmm0, xmm4
+66 44 0f ef c8                          ! pxor xmm9, xmm0
+66 41 0f 6f c4                          ! movdqa xmm0, xmm12
+66 0f 3a 44 c4 10                       ! pclmullqhqdq xmm0, xmm4
+66 44 0f ef d0                          ! pxor xmm10, xmm0
+66 41 0f 6f c4                          ! movdqa xmm0, xmm12
+66 0f 3a 44 c4 01                       ! pclmulhqlqdq xmm0, xmm4
+66 44 0f ef d0                          ! pxor xmm10, xmm0
+66 41 0f 6f c2                          ! reduce: movdqa xmm0, xmm10: xmm12 := the 256 bits in xmm8 to xmm10, reduced
+66 0f 73 f8 08                          ! pslldq xmm0, 8
+66 41 0f 73 da 08                       ! psrldq xmm10, 8
+66 44 0f ef c0                          ! pxor xmm8, xmm0
+66 45 0f ef ca                          ! pxor xmm9, xmm10
+66 41 0f 6f c0                          ! movdqa xmm0, xmm8
+66 41 0f 6f c9                          ! movdqa xmm1, xmm9
+66 0f 72 d0 1f                          ! psrld xmm0, 1f
+66 0f 72 d1 1f                          ! psrld xmm1, 1f
+66 41 0f 72 f0 01                       ! pslld xmm8, 1
+66 41 0f 72 f1 01                       ! pslld xmm9, 1
+66 0f 6f d0                             ! movdqa xmm2, xmm0
+66 0f 73 da 0c                          ! psrldq xmm2, c
+66 0f 73 f9 04                          ! pslldq xmm1, 4
+66 0f 73 f8 04                          ! pslldq xmm0, 4
+66 44 0f eb c0                          ! por xmm8, xmm0
+66 44 0f eb c9                          ! por xmm9, xmm1
+66 44 0f eb ca                          ! por xmm9, xmm2
+66 41 0f 6f c0                          ! movdqa xmm0, xmm8
+66 41 0f 6f c8                          ! movdqa xmm1, xmm8
+66 41 0f 6f d0                          ! movdqa xmm2, xmm8
+66 0f 72 f0 1f                          ! pslld xmm0, 1f
+66 0f 72 f1 1e                          ! pslld xmm1, 1e
+66 0f 72 f2 19                          ! pslld xmm2, 19
+66 0f ef c1                             ! pxor xmm0, xmm1
+66 0f ef c2                             ! pxor xmm0, xmm2
+66 0f 6f c8                             ! movdqa xmm1, xmm0
+66 0f 73 d9 04                          ! psrldq xmm1, 4
+66 0f 73 f8 0c                          ! pslldq xmm0, c
+66 44 0f ef c0                          ! pxor xmm8, xmm0
+66 41 0f 6f c0                          ! movdqa xmm0, xmm8
+66 41 0f 6f d0                          ! movdqa xmm2, xmm8
+66 41 0f 6f d8                          ! movdqa xmm3, xmm8
+66 0f 72 d0 01                          ! psrld xmm0, 1
+66 0f 72 d2 02                          ! psrld xmm2, 2
+66 0f 72 d3 07                          ! psrld xmm3, 7
+66 0f ef c2                             ! pxor xmm0, xmm2
+66 0f ef c3                             ! pxor xmm0, xmm3
+66 0f ef c1                             ! pxor xmm0, xmm1
+66 44 0f ef c0                          ! pxor xmm8, xmm0
+66 45 0f 6f e1                          ! movdqa xmm12, xmm9
+66 45 0f ef e0                          ! pxor xmm12, xmm8
+return
+
+:x_mix_words                            ! call mix_words(z): 8 rows of 8 pairs of numbers, first the rows, then the columns
+stack_to t1
+49 8b 79 08                             ! mov rdi, [r9+8]
+48 8b 3f                                ! mov rdi, [rdi]
+48 b8 03 04 05 06 07 00 01 02           ! movabs rax, 201000706050403
+66 4c 0f 6e d8                          ! movq xmm11, rax
+48 b8 0b 0c 0d 0e 0f 08 09 0a           ! movabs rax, a09080f0e0d0c0b
+66 4c 0f 6e c0                          ! movq xmm8, rax
+66 45 0f 6c d8                          ! punpcklqdq xmm11, xmm8
+48 b8 02 03 04 05 06 07 00 01           ! movabs rax, 100070605040302
+66 4c 0f 6e e0                          ! movq xmm12, rax
+48 b8 0a 0b 0c 0d 0e 0f 08 09           ! movabs rax, 9080f0e0d0c0b0a
+66 4c 0f 6e c0                          ! movq xmm8, rax
+66 45 0f 6c e0                          ! punpcklqdq xmm12, xmm8
+b9 10 00 00 00                          ! mov ecx, 10
+ba 80 00 00 00                          ! mov edx, 80
+49 89 f8                                ! turn: mov r8, rdi
+41 ba 08 00 00 00                       ! mov r10d, 8
+4c 8d 1c 49                             ! one: lea r11, [rcx+rcx*2]
+49 8d 34 88                             ! lea rsi, [r8+rcx*4]
+f3 41 0f 6f 00                          ! movdqu xmm0, [r8]
+f3 41 0f 6f 0c 08                       ! movdqu xmm1, [r8+rcx*1]
+f3 41 0f 6f 14 48                       ! movdqu xmm2, [r8+rcx*2]
+f3 43 0f 6f 1c 18                       ! movdqu xmm3, [r8+r11*1]
+f3 0f 6f 26                             ! movdqu xmm4, [rsi]
+f3 0f 6f 2c 0e                          ! movdqu xmm5, [rsi+rcx*1]
+f3 0f 6f 34 4e                          ! movdqu xmm6, [rsi+rcx*2]
+f3 42 0f 6f 3c 1e                       ! movdqu xmm7, [rsi+r11*1]
+e8 ef 00 00 00                          ! call round
+66 44 0f 6f c3                          ! movdqa xmm8, xmm3
+66 44 0f 3a 0f c2 08                    ! palignr xmm8, xmm2, 8
+66 44 0f 6f ca                          ! movdqa xmm9, xmm2
+66 44 0f 3a 0f cb 08                    ! palignr xmm9, xmm3, 8
+66 41 0f 6f d0                          ! movdqa xmm2, xmm8
+66 41 0f 6f d9                          ! movdqa xmm3, xmm9
+66 44 0f 6f c4                          ! movdqa xmm8, xmm4
+66 0f 6f e5                             ! movdqa xmm4, xmm5
+66 41 0f 6f e8                          ! movdqa xmm5, xmm8
+66 44 0f 6f c7                          ! movdqa xmm8, xmm7
+66 44 0f 3a 0f c6 08                    ! palignr xmm8, xmm6, 8
+66 44 0f 6f ce                          ! movdqa xmm9, xmm6
+66 44 0f 3a 0f cf 08                    ! palignr xmm9, xmm7, 8
+66 41 0f 6f f1                          ! movdqa xmm6, xmm9
+66 41 0f 6f f8                          ! movdqa xmm7, xmm8
+e8 98 00 00 00                          ! call round
+66 44 0f 6f c2                          ! movdqa xmm8, xmm2
+66 44 0f 3a 0f c3 08                    ! palignr xmm8, xmm3, 8
+66 44 0f 6f cb                          ! movdqa xmm9, xmm3
+66 44 0f 3a 0f ca 08                    ! palignr xmm9, xmm2, 8
+66 41 0f 6f d0                          ! movdqa xmm2, xmm8
+66 41 0f 6f d9                          ! movdqa xmm3, xmm9
+66 44 0f 6f c4                          ! movdqa xmm8, xmm4
+66 0f 6f e5                             ! movdqa xmm4, xmm5
+66 41 0f 6f e8                          ! movdqa xmm5, xmm8
+66 44 0f 6f c6                          ! movdqa xmm8, xmm6
+66 44 0f 3a 0f c7 08                    ! palignr xmm8, xmm7, 8
+66 44 0f 6f cf                          ! movdqa xmm9, xmm7
+66 44 0f 3a 0f ce 08                    ! palignr xmm9, xmm6, 8
+66 41 0f 6f f1                          ! movdqa xmm6, xmm9
+66 41 0f 6f f8                          ! movdqa xmm7, xmm8
+f3 41 0f 7f 00                          ! movdqu [r8], xmm0
+f3 41 0f 7f 0c 08                       ! movdqu [r8+rcx*1], xmm1
+f3 41 0f 7f 14 48                       ! movdqu [r8+rcx*2], xmm2
+f3 43 0f 7f 1c 18                       ! movdqu [r8+r11*1], xmm3
+f3 0f 7f 26                             ! movdqu [rsi], xmm4
+f3 0f 7f 2c 0e                          ! movdqu [rsi+rcx*1], xmm5
+f3 0f 7f 34 4e                          ! movdqu [rsi+rcx*2], xmm6
+f3 42 0f 7f 3c 1e                       ! movdqu [rsi+r11*1], xmm7
+49 01 d0                                ! add r8, rdx
+41 ff ca                                ! dec r10d
+0f 85 e8 fe ff ff                       ! jne one
+87 d1                                   ! xchg ecx, edx
+81 f9 80 00 00 00                       ! cmp ecx, 80
+0f 84 d1 fe ff ff                       ! je turn
+return
+66 44 0f 6f c0                          ! round: movdqa xmm8, xmm0
+66 44 0f 6f c9                          ! movdqa xmm9, xmm1
+66 44 0f f4 c2                          ! pmuludq xmm8, xmm2
+66 44 0f f4 cb                          ! pmuludq xmm9, xmm3
+66 0f d4 c2                             ! paddq xmm0, xmm2
+66 0f d4 cb                             ! paddq xmm1, xmm3
+66 45 0f d4 c0                          ! paddq xmm8, xmm8
+66 45 0f d4 c9                          ! paddq xmm9, xmm9
+66 41 0f d4 c0                          ! paddq xmm0, xmm8
+66 41 0f d4 c9                          ! paddq xmm1, xmm9
+66 0f ef f0                             ! pxor xmm6, xmm0
+66 0f ef f9                             ! pxor xmm7, xmm1
+66 0f 70 f6 b1                          ! pshufd xmm6, xmm6, b1
+66 0f 70 ff b1                          ! pshufd xmm7, xmm7, b1
+66 44 0f 6f c4                          ! movdqa xmm8, xmm4
+66 44 0f 6f cd                          ! movdqa xmm9, xmm5
+66 44 0f f4 c6                          ! pmuludq xmm8, xmm6
+66 44 0f f4 cf                          ! pmuludq xmm9, xmm7
+66 0f d4 e6                             ! paddq xmm4, xmm6
+66 0f d4 ef                             ! paddq xmm5, xmm7
+66 45 0f d4 c0                          ! paddq xmm8, xmm8
+66 45 0f d4 c9                          ! paddq xmm9, xmm9
+66 41 0f d4 e0                          ! paddq xmm4, xmm8
+66 41 0f d4 e9                          ! paddq xmm5, xmm9
+66 0f ef d4                             ! pxor xmm2, xmm4
+66 0f ef dd                             ! pxor xmm3, xmm5
+66 41 0f 38 00 d3                       ! pshufb xmm2, xmm11
+66 41 0f 38 00 db                       ! pshufb xmm3, xmm11
+66 44 0f 6f c0                          ! movdqa xmm8, xmm0
+66 44 0f 6f c9                          ! movdqa xmm9, xmm1
+66 44 0f f4 c2                          ! pmuludq xmm8, xmm2
+66 44 0f f4 cb                          ! pmuludq xmm9, xmm3
+66 0f d4 c2                             ! paddq xmm0, xmm2
+66 0f d4 cb                             ! paddq xmm1, xmm3
+66 45 0f d4 c0                          ! paddq xmm8, xmm8
+66 45 0f d4 c9                          ! paddq xmm9, xmm9
+66 41 0f d4 c0                          ! paddq xmm0, xmm8
+66 41 0f d4 c9                          ! paddq xmm1, xmm9
+66 0f ef f0                             ! pxor xmm6, xmm0
+66 0f ef f9                             ! pxor xmm7, xmm1
+66 41 0f 38 00 f4                       ! pshufb xmm6, xmm12
+66 41 0f 38 00 fc                       ! pshufb xmm7, xmm12
+66 44 0f 6f c4                          ! movdqa xmm8, xmm4
+66 44 0f 6f cd                          ! movdqa xmm9, xmm5
+66 44 0f f4 c6                          ! pmuludq xmm8, xmm6
+66 44 0f f4 cf                          ! pmuludq xmm9, xmm7
+66 0f d4 e6                             ! paddq xmm4, xmm6
+66 0f d4 ef                             ! paddq xmm5, xmm7
+66 45 0f d4 c0                          ! paddq xmm8, xmm8
+66 45 0f d4 c9                          ! paddq xmm9, xmm9
+66 41 0f d4 e0                          ! paddq xmm4, xmm8
+66 41 0f d4 e9                          ! paddq xmm5, xmm9
+66 0f ef d4                             ! pxor xmm2, xmm4
+66 0f ef dd                             ! pxor xmm3, xmm5
+66 44 0f 6f c2                          ! movdqa xmm8, xmm2
+66 44 0f 6f cb                          ! movdqa xmm9, xmm3
+66 41 0f 73 d0 3f                       ! psrlq xmm8, 3f
+66 41 0f 73 d1 3f                       ! psrlq xmm9, 3f
+66 0f d4 d2                             ! paddq xmm2, xmm2
+66 0f d4 db                             ! paddq xmm3, xmm3
+66 41 0f eb d0                          ! por xmm2, xmm8
+66 41 0f eb d9                          ! por xmm3, xmm9
+return

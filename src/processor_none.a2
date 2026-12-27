@@ -1,0 +1,14 @@
+! For a processor without instructions for gcm.f90 and argon2.f90
+
+:x_can_seal                             ! t0 = can_seal()
+set t0 0
+return
+
+:x_counter_blocks                       ! call counter_blocks(turn, counter, bytes), never used
+return
+
+:x_multiply_blocks                      ! call multiply_blocks(factor, sum, bytes), never used
+return
+
+:x_mix_words                            ! call mix_words(z), never used
+return

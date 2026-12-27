@@ -1,0 +1,347 @@
+! Keeps the state that a store should have beside it and compares, also after power cuts at random places.
+program test_store
+  use, intrinsic :: iso_fortran_env, only: int64
+  use store_disk, only: open_disk, cut_power, writes_left, random, damage_log
+  use processor_ffi, only: can_seal
+  use byte_numbers, only: put_number, are_equal
+  use values, only: put_value, start_value, add_to_value, end_value, read_value, value_size, value_hash, find_value, v, kind_pieces
+  use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, inline, key_limit, rest_limit
+  use key_pages, only: by_password, by_recovery, make_recovery_key, memory_blocks
+  use store, only: make_store, open_store, set_name, remove_name, find_name, name_at, commit, sum_up, change_number, names_value
+  use cleaning, only: start_cleaning, clean
+  use regions, only: free_regions, room_left
+  use checks, only: check, note
+  implicit none
+  integer, parameter :: names = 12
+  character(len=1) :: password(9), recovery(32)
+  character(len=9), parameter :: word = 'open says'
+  integer :: seed(names), proposed(names)            ! 0: the name does not exist. The content follows from the seed
+  integer(int64) :: time = 1000
+  character(len=1), allocatable :: b(:), c(:), waste_bytes(:)
+  integer(int64) :: wasted = 0
+  integer :: freed = 0
+  integer :: i, turn, turns
+  logical :: is_right, is_done
+  allocate (b(6000000), c(6000000), waste_bytes(1048576))
+  do i = 1, 1048576
+    waste_bytes(i) = achar(0)
+  end do
+  call open_disk(536870912)                          ! 8 regions
+  do i = 1, 9
+    password(i) = word(i:i)
+  end do
+  memory_blocks = 64
+  call make_recovery_key(recovery)
+  call make_store(password, 9, recovery, time, is_done)
+  call check(is_done, 'a new store')
+  do i = 1, names
+    seed(i) = 0
+  end do
+  call open_again(by_password)
+  call open_again(by_recovery)
+  password(1) = 'O'
+  call open_store(by_password, password, 9, is_right, is_done)
+  call check(.not. is_right, 'a wrong password is refused')
+  password(1) = 'o'
+  call open_again(by_password)
+  call note('  password and recovery key')
+  call compare_large()
+  call note('  large values')
+  call compare_map()
+  call note('  maps')
+  turns = 6                            ! without the instructions of the processor each one takes long
+  if (can_seal() == 1) turns = 80
+  do turn = 1, turns
+    call change_some()
+    if (mod(turn, 7) == 0) call sum_up(time, is_done)
+    if (mod(turn, 7) == 0) call check(is_done, 'start record')
+    if (mod(turn, 5) == 0) call open_again(by_password)
+    if (mod(turn, 2) == 0) call interrupt()
+    if (mod(turn, 9) == 0) call clean_up(.true.)
+  end do
+  call note('  power cuts and cleaning')
+  if (can_seal() == 1) call check(freed > 5, 'cleaning freed regions several times')
+  call reorder()
+  call note('  a disk that writes the last first')
+  call lose_change()
+  call note('  a damaged log')
+  call note('store is right')
+
+contains
+
+  function length_of(s) result(r)      ! small ones, some of several KiB, few above 1 MiB
+    integer, intent(in) :: s
+    integer :: r
+    r = mod(s*31, 200)
+    if (mod(s, 3) == 1) r = mod(s*7919, 60000)
+    if (mod(s, 11) == 5) r = 1048000 + mod(s*10473, 3000000)
+  end function length_of
+
+  subroutine make_content(s, at, length)             ! into b
+    integer, intent(in) :: s, at, length
+    integer(int64) :: x
+    integer :: i
+    x = s + 1
+    do i = 1, at + length
+      if (mod(i, 4) == 1) x = mod(x*48271, 2147483647_int64)     ! Park, Miller, Stockmeyer (1993)
+      if (i > at) b(i - at) = achar(iand(int(ishft(x, -5*mod(i, 4))), 255))
+    end do
+  end subroutine make_content
+
+  subroutine put(s, n)
+    integer, intent(in) :: s
+    integer, intent(out) :: n
+    integer :: length, done, now
+    length = length_of(s)
+    call make_content(s, 0, length)
+    call start_value(int(length, int64))
+    done = 0
+    do while (done < length)
+      now = min(length - done, 1 + random(200000))
+      call add_to_value(b(done + 1:done + now))
+      done = done + now
+    end do
+    call end_value(n)
+  end subroutine put
+
+  subroutine give_text(n, text)
+    integer, intent(in) :: n
+    character(len=1), intent(inout) :: text(:)
+    text(1) = 'n'
+    text(2) = achar(64 + n)
+  end subroutine give_text
+
+  subroutine compare(what)             ! all names with seed
+    character(len=*), intent(in) :: what
+    integer :: i, n, length, kind
+    character(len=1) :: text(2), found(100), hash(32)
+    integer(int64) :: at
+    logical :: is_done
+    do i = 1, names
+      call give_text(i, text)
+      n = find_name(text)
+      call check((n > 0) .eqv. (seed(i) > 0), what)
+      if (n == 0) cycle
+      call name_at(n, found, length, kind, hash, at)
+      n = find_value(hash)
+      call check(n > 0 .and. kind == names_value, what)
+      length = length_of(seed(i))
+      call check(value_size(n) == length, what)
+      call read_value(n, 0_int64, c(1:length), is_done)
+      call check(is_done, what)
+      call make_content(seed(i), 0, length)
+      if (length > 0) call check(are_equal(b(1:length), c(1:length)), what)
+    end do
+  end subroutine compare
+
+  subroutine open_again(kind)
+    integer, intent(in) :: kind
+    if (kind == by_password) call open_store(kind, password, 9, is_right, is_done)
+    if (kind == by_recovery) call open_store(kind, recovery, 32, is_right, is_done)
+    call check(is_right, 'the key opens the store')
+    call check(is_done, 'the store is whole')
+    call compare('content after opening')
+  end subroutine open_again
+
+  subroutine propose()                 ! some names at once
+    integer :: i, n, count
+    character(len=1) :: text(2), hash(32)
+    do i = 1, names
+      proposed(i) = seed(i)
+    end do
+    do count = 0, random(4)
+      i = 1 + random(names)
+      call give_text(i, text)
+      proposed(i) = random(3)*(1 + random(100000))
+      if (proposed(i) == 0) then
+        call remove_name(text)
+      else
+        call put(proposed(i), n)
+        if (n == 0) return
+        call value_hash(n, hash)
+        call set_name(text, names_value, hash)
+      end if
+    end do
+  end subroutine propose
+
+  subroutine change_some()
+    if (room_left() < 80000000) call clean_up(.false.)
+    if (can_seal() == 1) call waste(random(30))
+    call change_names()
+  end subroutine change_some
+
+  subroutine change_names()
+    logical :: is_done
+    integer :: i
+    call propose()
+    time = time + 1
+    call commit(time, is_done)
+    call check(is_done, 'commit')
+    do i = 1, names
+      seed(i) = proposed(i)
+    end do
+    call compare('content after a change')
+  end subroutine change_names
+
+  ! The power goes away during some write. Afterwards either the old or the new state is there, and the new one if it was confirmed
+  subroutine interrupt()
+    logical :: is_confirmed
+    integer(int64) :: before
+    integer :: i
+    before = change_number
+    if (can_seal() == 1) call waste(random(2))       ! then the change needs a pack
+    writes_left = 1 + random(4)
+    call propose()
+    time = time + 1
+    call commit(time, is_confirmed)
+    i = random(2)
+    if (is_confirmed .and. i == 0) call sum_up(time, is_done)
+    call cut_power(random(3)*50)
+    call open_store(by_password, password, 9, is_right, is_done)
+    call check(is_right .and. is_done, 'the store opens after a power cut')
+    if (is_confirmed) call check(change_number > before .or. .not. is_different(), 'a confirmed change is there')
+    if (change_number > before) then
+      do i = 1, names
+        seed(i) = proposed(i)
+      end do
+    end if
+    call compare('content after a power cut')
+  end subroutine interrupt
+
+  subroutine waste(count)              ! values of 1 MiB that no name leads to
+    integer, intent(in) :: count
+    integer :: i, n
+    do i = 1, count
+      wasted = wasted + 1
+      call put_number(waste_bytes, 1, wasted)
+      call put_value(waste_bytes, n)
+      call check(n > 0, 'room for waste')
+    end do
+  end subroutine waste
+
+  subroutine clean_up(is_cut)          ! sometimes the power goes away meanwhile
+    logical, intent(in) :: is_cut
+    logical :: is_done
+    integer :: before
+    before = free_regions
+    if (is_cut) writes_left = 1 + random(12)
+    call start_cleaning()
+    time = time + 1
+    call clean(time, is_done)
+    call check(is_done .or. writes_left == 0, 'cleaning')
+    if (is_done) call check(free_regions >= before .and. room_left() > 80000000, 'cleaning frees regions')
+    if (is_done .and. free_regions > before) freed = freed + 1
+    if (.not. is_done) then
+      call cut_power(50)
+      call open_again(by_password)
+    end if
+    writes_left = -1
+    call compare('content after cleaning')
+  end subroutine clean_up
+
+  ! A bit changes in a confirmed change that has another one behind it. That is no power cut and must not pass as one
+  subroutine lose_change()
+    call sum_up(time, is_done)
+    call change_names()
+    call change_names()
+    call damage_log()
+    call open_store(by_password, password, 9, is_right, is_done)
+    call check(is_right .and. .not. is_done, 'a damaged log is noticed')
+  end subroutine lose_change
+
+  subroutine reorder()                 ! the change reaches the disk and the pack before it does not, if nobody makes the disk wait
+    logical :: is_done
+    integer :: n
+    character(len=1) :: text(2), hash(32)
+    call sum_up(time, is_done)
+    call make_content(1, 0, 800000)
+    call put_value(b(1:800000), n)
+    call value_hash(n, hash)
+    text(1) = 'x'
+    text(2) = 'x'
+    call set_name(text, names_value, hash)
+    writes_left = 2
+    call commit(time, is_done)
+    call cut_power(-1)
+    call open_again(by_password)
+  end subroutine reorder
+
+  function is_different() result(r)
+    logical :: r
+    integer :: i
+    r = .false.
+    do i = 1, names
+      if (seed(i) /= proposed(i)) r = .true.
+    end do
+  end function is_different
+
+  subroutine compare_large()           ! parts of a value of several pieces
+    integer :: n, i, at, length
+    integer(int64) :: total
+    logical :: is_done
+    call make_content(4711, 0, 5000000)
+    call start_value(5000000_int64)
+    call add_to_value(b(1:5000000))
+    call end_value(n)
+    call check(n > 0, 'a large value')
+    total = value_size(n)
+    call check(total == 5000000, 'size of a large value')
+    call check(v(n)%kind == kind_pieces, 'a large value has pieces')
+    do i = 1, 40
+      at = random(5000000)
+      length = min(1 + random(300000), 5000000 - at)
+      call read_value(n, int(at, int64), c(1:length), is_done)
+      call check(is_done, 'part of a large value')
+      call check(are_equal(c(1:length), b(at + 1:at + length)), 'bytes of a large value')
+    end do
+    call read_value(n, 4999999_int64, c(1:2), is_done)
+    call check(.not. is_done, 'nothing is behind the end')
+  end subroutine compare_large
+
+  subroutine compare_map()
+    integer, parameter :: count = 20000
+    character(len=1) :: key(key_limit), rest(rest_limit), root(32), other(32)
+    integer :: i, j, m, key_length, kind, rest_length, first, turn
+    logical :: is_done
+    do turn = 1, 3                     ! an empty map, one entry, many
+      m = 0
+      if (turn == 2) m = 1
+      if (turn == 3) m = count
+      call start_map()
+      do i = 1, m
+        call make_key(i, key)
+        call put_number(rest, 1, int(i, int64)*i)
+        call add_to_map(key(1:7), inline, rest(1:8))
+      end do
+      call end_map(root, is_done)
+      call check(is_done, 'map')
+      call open_map(root, is_done)
+      call check(is_done, 'map is there')
+      do i = 1, m
+        call next_in_map(key, key_length, kind, rest, rest_length, is_done)
+        call check(is_done .and. key_length == 7 .and. kind == inline .and. rest_length == 8, 'entry')
+        first = 0
+        do j = 2, 7
+          first = 10*first + ichar(key(j)) - 48
+        end do
+        call check(first == i, 'order of the map')
+        call put_number(other, 1, int(i, int64)*i)
+        call check(are_equal(other(1:8), rest(1:8)), 'value of an entry')
+      end do
+      call next_in_map(key, key_length, kind, rest, rest_length, is_done)
+      call check(is_done .and. kind == -1, 'end of the map')
+    end do
+  end subroutine compare_map
+
+  subroutine make_key(i, key)
+    integer, intent(in) :: i
+    character(len=1), intent(inout) :: key(:)
+    integer :: j, n
+    key(1) = 'k'
+    n = i
+    do j = 7, 2, -1
+      key(j) = achar(48 + mod(n, 10))
+      n = n/10
+    end do
+  end subroutine make_key
+end program test_store

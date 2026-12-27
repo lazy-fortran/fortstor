@@ -1,0 +1,152 @@
+! A disk for tests. What was written but not flushed may be lost at a power cut, in units of 512 bytes and in any choice.
+module store_disk
+  use, intrinsic :: iso_fortran_env, only: int64
+  use byte_numbers, only: copy_part, put_number
+  implicit none
+  private
+  external :: put_byte
+  public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, open_disk, cut_power, writes_left, &
+            damage_log, show_disk, random
+
+  integer, parameter :: sector = 512
+  character(len=1), allocatable :: now(:), safe(:)   ! what a reader sees, what is there after a power cut
+  logical, allocatable :: is_dirty(:)
+  integer, allocatable :: dirty(:)
+  integer :: dirty_count = 0
+  integer(int64) :: state = 88172645463325252_int64
+  integer :: writes_left = -1                        ! then the disk refuses everything. -1: never
+  integer, parameter :: place_limit = 20000
+  integer :: places(place_limit), lengths(place_limit), writes = 0       ! for show_disk
+  integer(int64) :: last_change = 0, change_before = 0
+
+contains
+
+  function random(limit) result(r)     ! from 0 to limit - 1. Marsaglia, Xorshift RNGs (2003)
+    integer, intent(in) :: limit
+    integer :: r
+    state = ieor(state, ishft(state, 13))
+    state = ieor(state, ishft(state, -7))
+    state = ieor(state, ishft(state, 17))
+    r = int(mod(iand(state, 4294967295_int64), int(limit, int64)))
+  end function random
+
+  subroutine random_bytes(b)
+    character(len=1), intent(inout) :: b(:)
+    integer :: i
+    do i = 1, size(b)
+      b(i) = achar(random(256))
+    end do
+  end subroutine random_bytes
+
+  function disk_bytes() result(r)
+    integer(int64) :: r
+    r = size(now)
+  end function disk_bytes
+
+  subroutine open_disk(length)
+    integer, intent(in) :: length
+    integer :: i
+    allocate (now(length), safe(length), is_dirty(length/sector), dirty(length/sector))
+    do i = 1, length/sector
+      is_dirty(i) = .false.
+    end do
+  end subroutine open_disk
+
+  subroutine read_disk(at, bytes, is_done)
+    integer(int64), intent(in) :: at
+    character(len=1), intent(inout) :: bytes(:)
+    logical, intent(out) :: is_done
+    is_done = at >= 0 .and. at + size(bytes) <= size(now) .and. mod(at, 4096_int64) == 0 .and. mod(size(bytes), 4096) == 0
+    if (is_done) call copy_part(now, int(at) + 1, bytes, 1, size(bytes))
+  end subroutine read_disk
+
+  subroutine write_disk(at, bytes, is_done)
+    integer(int64), intent(in) :: at
+    character(len=1), intent(in) :: bytes(:)
+    logical, intent(out) :: is_done
+    integer :: s, length
+    is_done = at >= 0 .and. at + size(bytes) <= size(now) .and. mod(at, 4096_int64) == 0 .and. mod(size(bytes), 4096) == 0 &
+      .and. writes_left /= 0
+    if (.not. is_done) return
+    length = size(bytes)
+    writes = writes + 1
+    if (writes <= place_limit) places(writes) = int(at)
+    if (writes <= place_limit) lengths(writes) = length
+    if (writes_left > 0) writes_left = writes_left - 1
+    if (writes_left == 0) length = min(length, random(2*length/sector + 1)*sector)   ! the cut comes during this write or behind it
+    if (ichar(bytes(9)) == 3) then     ! its kind, see FORMAT.md
+      change_before = last_change
+      last_change = at
+    end if
+    call copy_part(bytes, 1, now, int(at) + 1, length)
+    do s = int(at)/sector + 1, (int(at) + length)/sector
+      if (is_dirty(s)) cycle
+      is_dirty(s) = .true.
+      dirty_count = dirty_count + 1
+      dirty(dirty_count) = s
+    end do
+    is_done = writes_left /= 0
+  end subroutine write_disk
+
+  subroutine flush_disk(is_done)
+    logical, intent(out) :: is_done
+    integer :: i
+    is_done = writes_left /= 0
+    if (.not. is_done) return
+    do i = 1, dirty_count
+      call copy_part(now, (dirty(i) - 1)*sector + 1, safe, (dirty(i) - 1)*sector + 1, sector)
+      is_dirty(dirty(i)) = .false.
+    end do
+    dirty_count = 0
+  end subroutine flush_disk
+
+  subroutine cut_power(share)          ! of 100 sectors that were not flushed, so many survive. -1: only the last write
+    integer, intent(in) :: share
+    integer :: i, at, chance
+    logical :: is_done, is_by_write
+    if (share == -1) call keep_last()
+    is_by_write = random(2) == 0       ! what was written at once is there or not. Otherwise each sector for itself
+    chance = random(100)
+    do i = 1, dirty_count
+      at = (dirty(i) - 1)*sector + 1
+      if (.not. is_by_write) chance = random(100)
+      if (is_by_write .and. i > 1) then
+        if (dirty(i) /= dirty(i - 1) + 1) chance = random(100)
+      end if
+      if (chance >= share) call copy_part(safe, at, now, at, sector)
+    end do
+    writes_left = -1
+    call flush_disk(is_done)
+  end subroutine cut_power
+
+  subroutine keep_last()               ! as if the disk had done it first
+    integer :: i, s
+    do i = 1, dirty_count
+      s = (dirty(i) - 1)*sector
+      if (s >= places(writes) .and. s < places(writes) + lengths(writes)) then
+        call copy_part(now, s + 1, safe, s + 1, sector)
+      end if
+    end do
+  end subroutine keep_last
+
+  subroutine damage_log()              ! one bit in the change before the last one
+    integer :: at
+    at = int(change_before) + 200
+    now(at) = achar(ieor(ichar(now(at)), 1))
+  end subroutine damage_log
+
+  subroutine show_disk()               ! to the output: address and length in 8 bytes each and the bytes, for all that was written
+    character(len=1) :: head(16)
+    integer :: i, j
+    do i = 1, min(writes, place_limit)
+      call put_number(head, 1, int(places(i), int64))
+      call put_number(head, 9, int(lengths(i), int64))
+      do j = 1, 16
+        call put_byte(ichar(head(j)))
+      end do
+      do j = 1, lengths(i)
+        call put_byte(ichar(now(places(i) + j)))
+      end do
+    end do
+  end subroutine show_disk
+end module store_disk

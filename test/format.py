@@ -4,6 +4,7 @@
 format.py check           checks of the format itself, a few seconds
 format.py example FOLDER  writes the example, always with the same bytes
 format.py show FOLDER     reads a store without a key and prints its names
+format.py disk FILE       checks the store on a bare disk that test/image.f90 of the library wrote
 """
 import hashlib
 import hmac
@@ -16,7 +17,7 @@ import tempfile
 PACK, INDEX, CHANGE, START = 1, 2, 3, 4
 BYTES, PIECES = 1, 2
 REMOVED, INLINE, HASH, BELOW = 0, 1, 2, 3
-BLOCK, HEADER, TAG, PAGE = 65536, 128, 16, 4096
+BLOCK, HEADER, TAG, PAGE, REGION = 65536, 128, 16, 4096, 1 << 26
 FIRST = BLOCK - HEADER - TAG
 OTHER = BLOCK - TAG
 
@@ -90,7 +91,7 @@ class Envelope:
             raise Damaged("another kind, suite or key")
         if self.size > FIRST + 1023 * OTHER:
             raise Damaged("too large")
-        self.end = start + (HEADER + self.size + TAG if self.size <= FIRST else self.place(self.size - 1)[1] + 1 + TAG)
+        self.end = (self.place(self.size - 1)[1] + 1 if self.size else start + HEADER) + TAG
         self.end += (start - self.end) % PAGE
 
     def place(self, p):
@@ -235,7 +236,7 @@ def make_index(packs):
 
 
 def look_up(index, name):
-    """Hash of the pack, position, size, kind, or None. Reads near the expected place."""
+    """Hash and address of the pack, position, size, kind, or None. Reads near the expected place."""
     n_packs, n = struct.unpack("<qq", index.read(0, 16))
     start = 16 + 48 * n_packs
     start += -start % 64
@@ -247,7 +248,8 @@ def look_up(index, name):
         line = index.read(start + 64 * middle, 64)
         if line[:32] == name:
             pack = number(line, 32)
-            return index.read(16 + 48 * (pack - 1), 32), *struct.unpack("<qqq", line[40:])
+            place = index.read(16 + 48 * (pack - 1), 48)
+            return place[:32], number(place, 40), *struct.unpack("<qqq", line[40:])
         if line[:32] < name:
             low, guess = middle + 1, middle + step
         else:
@@ -272,7 +274,7 @@ def read_change(content):
     items, position = [], 64
     for _ in range(number(content, 56)):
         kind, size = number(content, position), number(content, position + 8)
-        if kind not in (1, 2, 3, 4) or position + 16 + size > len(content):
+        if kind not in (1, 2, 3, 4, 5, 6) or position + 16 + size > len(content):
             raise Damaged("item of a change")
         items.append((kind, content[position + 16:position + 16 + size]))
         position += 16 + size + -size % 8
@@ -302,6 +304,23 @@ def read_log(file, domain_key, count, before):
             raise Damaged("log and start record do not belong together")
         position = envelope.end
     return found, before
+
+
+class Pieces:
+    def __init__(self, record):
+        self.list = record
+
+
+def open_lock(file, kind, secret):
+    """The key of the domain from one of the two key pages."""
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+    file.seek(PAGE)
+    page = file.read(PAGE)
+    assert page[:8] == b"fstkeys1"
+    lock = page[128 * kind:128 * kind + 128]
+    assert number(lock, 0) == kind
+    strong = Argon2id(salt=lock[24:40], length=32, iterations=number(lock, 8), lanes=1, memory_cost=number(lock, 16)).derive(secret)
+    return cipher(strong).decrypt(lock[40:52], lock[64:112], lock[:64])
 
 
 class Store:
@@ -340,9 +359,11 @@ class Store:
             if kind == 1:
                 self.found[sha(rest)] = rest
             elif kind == 2:
-                pack = self.open(f"{self.folder}/packs/{rest[:32].hex()}", PACK)
+                pack = self.open_pack(rest[:32], number(rest, 32))
                 for line in read_table(pack):
                     self.found[line[:32]] = (pack, *struct.unpack("<qqq", line[40:]))
+            elif kind == 6:
+                self.found[rest[:32]] = Pieces(rest[32:])
             elif kind == 4:
                 key, kind_of_entry, value, _ = read_entry(rest, 0)
                 self.names[key] = kind_of_entry, value + numbers(count, time)
@@ -350,25 +371,69 @@ class Store:
     def open(self, path, kind):
         return Envelope(open(path, "rb"), self.key, kind)
 
+    def open_pack(self, name, address):
+        assert address == 0
+        return self.open(f"{self.folder}/packs/{name.hex()}", PACK)
+
     def get(self, name):
         found = self.found.get(name)
         if found is None:
             for index in self.indices:
                 line = look_up(index, name)
                 if line:
-                    found = self.open(f"{self.folder}/packs/{line[0].hex()}", PACK), *line[1:]
+                    found = self.open_pack(line[0], line[1]), *line[2:]
                     break
             else:
                 raise KeyError(name.hex())
         if isinstance(found, bytes):
             return found
-        pack, position, size, kind = found
-        record = pack.read(position, size)
+        if isinstance(found, Pieces):
+            record, kind, size = found.list, PIECES, len(found.list)
+        else:
+            pack, position, size, kind = found
+            record = pack.read(position, size)
         if kind == PIECES:
             record = b"".join(self.get(record[k:k + 32]) for k in range(0, size, 40))
         if sha(record) != name:
             raise Damaged("value " + name.hex())
         return record
+
+
+class Disk(Store):
+    """A store on a bare disk."""
+
+    def __init__(self, file, password):
+        self.file, self.found, self.names = file, {}, {}
+        self.key = open_lock(file, 1, password)
+        starts = []
+        for place in 0, REGION:
+            try:
+                starts.append(Envelope(file, self.key, START, place).read())
+            except Damaged:
+                pass
+        start = max(starts, key=lambda content: number(content, 0))
+        self.count, self.check, root, position = number(start, 0), start[8:40], start[40:72], number(start, 72)
+        self.indices = [Envelope(file, self.key, INDEX, number(start, 120 + 40 * k)) for k in range(number(start, 80))]
+        self.names = {key: (kind, rest) for key, kind, rest in read_map(root, self.get)}
+        while True:
+            try:
+                envelope = Envelope(file, self.key, CHANGE, position)
+                count, time, before, items, _ = read_change(envelope.read())
+            except (Damaged, struct.error):
+                return
+            if count != self.count + 1 or before != self.check:
+                return
+            self.check, position = envelope.check, envelope.end
+            self.apply(count, time, before, items, _)
+            for kind, rest in items:
+                if kind == 5:
+                    position = number(rest, 0)
+
+    def open_pack(self, name, address):
+        pack = Envelope(self.file, self.key, PACK, address)
+        self.file.seek(address)
+        assert sha(self.file.read(pack.end - address)) == name
+        return pack
 
 
 # Writing, as far as the example and the checks need it
@@ -577,7 +642,7 @@ def check_index(work):
         file.write(seal(INDEX, make_index(tables), None, bytes(32)))
     with open(f"{work}/i", "rb") as file:
         index = Envelope(file, None, INDEX)
-        good = all(look_up(index, sha(numbers(p, k))) == (sha(numbers(p)), 8 * k, p, BYTES) for p, k in ((rnd.randrange(5), rnd.randrange(20000)) for _ in range(300)))
+        good = all(look_up(index, sha(numbers(p, k))) == (sha(numbers(p)), 0, 8 * k, p, BYTES) for p, k in ((rnd.randrange(5), rnd.randrange(20000)) for _ in range(300)))
         check("the index finds every value and its pack", good)
         check("and no other", all(look_up(index, rnd.randbytes(32)) is None for _ in range(100)))
 
@@ -666,6 +731,34 @@ def check_example():
     check("both domains of the example say the same", shown[0].split("\n")[1:] == shown[1].split("\n")[1:])
 
 
+def check_disk(path, disk):
+    """The store of test/image.f90: values of these sizes, which are the starts of one sequence, and a map."""
+    with open(path, "rb") as file:
+        while head := file.read(16):
+            place, length = struct.unpack("<qq", head)
+            disk.seek(place)
+            disk.write(file.read(length))
+    values, x = bytearray(), 1
+    for _ in range(9000000):
+        x = x * 48271 % 2147483647
+        values.append(x // 8 % 256)
+    store = Disk(disk, b"pppp")
+    check("the recovery key opens the same store", open_lock(disk, 2, b"r" * 32) == store.key)
+    for k, size in enumerate((0, 70000, 600000, 9000000)):
+        kind, rest = store.names[b"n%d" % (k + 1)]
+        check(f"value of {size} bytes", kind == INLINE and number(rest, 0) == 1 and store.get(rest[8:40]) == values[:size])
+    content = bytes(values)
+    _, rest = store.names[b"n4"]
+    parts = [sha(part) for part in pieces(content)]
+    stored = store.found.get(rest[8:40])
+    record = stored.list if isinstance(stored, Pieces) else stored[0].read(stored[1], stored[2])
+    check(f"{len(parts)} pieces end where the format says", len(parts) > 1 and [record[k:k + 32] for k in range(0, len(record), 40)] == parts)
+    _, rest = store.names[b"nm"]
+    entries = {b"n%04d" % k: (INLINE, numbers(k)) for k in range(1, 3001)}
+    check("map", {key: (kind, value) for key, kind, value in read_map(rest[8:40], store.get)} == entries)
+    check("the same map has the same hash", make_map(entries, sha) == rest[8:40])
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["check"]:
         with tempfile.TemporaryDirectory() as work:
@@ -682,5 +775,9 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "show":
         for domain in sorted(os.listdir(f"{sys.argv[2]}/domains")):
             print(show(sys.argv[2], domain) if domain != "0000000000000002" else show(sys.argv[2], domain, EXAMPLE_KEY))
+    elif len(sys.argv) == 3 and sys.argv[1] == "disk":
+        with tempfile.TemporaryFile() as disk:
+            check_disk(sys.argv[2], disk)
+        sys.exit(check.failed > 0)
     else:
         sys.exit(__doc__)
