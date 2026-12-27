@@ -322,7 +322,7 @@ class Store:
             raise Damaged("both start records")
         start = max(starts, key=lambda content: number(content, 0))
         self.count, self.check, root = number(start, 0), start[8:40], start[40:72]
-        self.indices = [self.open(f"{self.home}/index/{start[80 + 40 * k:112 + 40 * k].hex()}", INDEX) for k in range(number(start, 72))]
+        self.indices = [self.open(f"{self.home}/index/{start[88 + 40 * k:120 + 40 * k].hex()}", INDEX) for k in range(number(start, 80))]
         self.names = {key: (kind, rest) for key, kind, rest in read_map(root, self.get)}
         # a log file is named by its first change
         logs = sorted(os.listdir(f"{self.home}/log"))
@@ -415,7 +415,9 @@ class Writer:
 
     def change(self, items, time, permanent=1):
         self.count += 1
-        stored = self.seal(CHANGE, make_change(self.count, time, self.check, permanent, items))
+        content = make_change(self.count, time, self.check, permanent, items)
+        assert len(content) <= 1 << 20
+        stored = self.seal(CHANGE, content)
         self.check = stored[64:96]
         with open(f"{self.home}/log/{self.log:020}", "ab") as file:
             file.write(stored)
@@ -431,7 +433,7 @@ class Writer:
         name = sha(stored)
         with open(f"{self.home}/index/{name.hex()}", "wb") as file:
             file.write(stored)
-        stored = self.seal(START, numbers(self.count) + self.check + root + numbers(1) + name + numbers(0))
+        stored = self.seal(START, numbers(self.count) + self.check + root + numbers(0, 1) + name + numbers(0))
         assert len(stored) == PAGE
         with open(f"{self.home}/start.{self.starts % 2}", "wb") as file:
             file.write(stored)

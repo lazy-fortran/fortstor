@@ -145,7 +145,7 @@ So two maps with the same entries are the same value, in whatever order they cam
 
 ## Change
 
-A change is one envelope in the log. Its number is one more than that of the change before.
+A change is one envelope in the log. Its number is one more than that of the change before. Its content has at most 1 MiB, larger values belong into packs.
 
 | Bytes | Content |
 |---|---|
@@ -163,6 +163,7 @@ The items follow, each starting at a multiple of 8 with its kind and the size of
 | 2 pack is there | hash of the pack, its address |
 | 3 pack is gone | hash of the pack |
 | 4 name | one entry in the form of a map. Inline: kind of what it names (8 bytes: 1 value, 2 map) and hash. `removed`: nothing follows the key |
+| 5 the log goes on | [address](#bare-disk) of the next change, only on a bare disk |
 
 A change is valid if all its tags are right, its number follows and it names the change before. It takes effect as a whole.
 
@@ -175,8 +176,9 @@ There are two start records of at most 4096 bytes. The valid one with the larger
 | 0-7 | number of the last change that is contained |
 | 8-39 | key check of this change |
 | 40-71 | root of the map of names |
-| 72-79 | number of index files, at most 96 |
-| 80- | for each its hash and address (40 bytes) |
+| 72-79 | address of the next change, 0 for files |
+| 80-87 | number of index files, at most 96 |
+| 88- | for each its hash and address (40 bytes) |
 
 The state is this one and the later changes in the log. 96 full index files hold about 100 million values. The map of names has the entries of the changes with kind 4, each followed by number and time of the change.
 
@@ -217,7 +219,16 @@ deleted when neither start record nor any later change in the logs needs it.
 The disk is divided into regions of 64 MiB, without a table of them. In a region envelopes stand one after another at multiples of 4096, and their headers give their sizes, so a region can be scanned.
 A new envelope goes behind the last one if it fits, otherwise into a free region. A region is free if nothing in it is needed by a start record, an index file or the log. It may still have old envelopes, which nobody names.
 
-The *address* of an envelope is its first byte on the disk. Where its hash is the name of a file, it is 0. The two start records lie in different regions.
+The *address* of an envelope is its first byte, counted from the start of the store, which is a multiple of 64 MiB. Where the hash is the name of a file, the address is 0.
+
+**Start records.** They lie at the start of regions 0 and 1. The rest of these two regions is unused. A store on a bare disk has one domain in version 1.
+
+**Log.** The start record names the place of the next change. The last 4096 bytes of a region of the log are kept free for a change with a single item of kind 5. It is written when the next change does not fit before them,
+and names a free region, where the log goes on. The sync that confirms a change covers this one too.
+
+- Old changes in a reused region have smaller numbers and other key checks, so a region needs no clearing.
+- If the change of kind 5 is torn, the log ends before it, and the next writer writes it again.
+- The search for a later valid change after a crash ends with the region.
 
 ## Example
 
@@ -251,4 +262,3 @@ and compares what a reader finds. Measured there:
 - Values above 1.6 TB, whose list of pieces does not fit into one pack.
 - The hash of one large value uses one core, about 2 GB/s.
 - Several places: home of a name, branches, copies and parity of packs.
-- Places of the start records on the bare disk, and how the log goes from region to region, with FortOS.
