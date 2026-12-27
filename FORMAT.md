@@ -1,0 +1,245 @@
+# Format of a store, version 1
+
+A store keeps values, sorted maps of them, and names that change. This document defines its bytes. A program that follows it can read a store without this library.
+[STORE.md of FortOS](https://github.com/lazy-fortran/fortos/blob/main/design/STORE.md) says why it is built this way.
+
+State: draft. [`test/format.py`](test/format.py) writes and reads this format and made the [example](#example). The first library version may still change it, then it is fixed.
+
+| Requirement | Met by |
+|---|---|
+| A power cut loses only what was not confirmed | [order of writing](#order-of-writing), [start](#start) |
+| Several names change together or not at all | one [change](#change) in the log |
+| Equal parts are stored once | [pieces](#values-and-pieces) cut by content, [maps](#map) whose nodes depend on the content only |
+| Damage is noticed, never returned as data | a check for each block of 64 KiB |
+| Encryption covers everything except sizes and times of files | one [envelope](#envelope) for all parts |
+| A removed key differs from one that never existed | entry `removed` in maps and changes |
+| Simple to read | integers of 8 bytes, no compression, no alternatives |
+
+## Notation
+
+- All numbers are integers of 8 bytes, lowest byte first, from 0 to 2^63 - 1, unless another size is given.
+- A *hash* is a SHA-256, 32 bytes. In file names it is written in 64 lower-case hexadecimal digits.
+- Positions count from 0. Sorted means ascending by unsigned bytes, a shorter text before its continuations.
+- Unused bytes are 0. A reader refuses numbers of kinds, suites and versions that it does not know.
+
+## Files
+
+```text
+format                      text: "fortstore 1" and a line feed
+lock                        empty, locked by whoever adds a change
+domains/ID/start            two start records
+domains/ID/log/NUMBER       changes, the file is named by its first one, 20 decimal digits
+domains/ID/index/HASH       index files
+packs/HASH                  packs of all domains, named by the hash of the whole file
+new/NAME                    files that are being written, deleted by whoever finds them without a lock
+```
+
+A domain is a project, a person or a job with a key of its own. Its `ID` has 16 hexadecimal digits and is random. Every pack belongs to one domain.
+On a bare disk and in S3 the same envelopes have other addresses. Only the lowest module differs.
+
+## Envelope
+
+Every pack, index file, change and start record is an envelope: 128 bytes of header, then the content in blocks. The file or the place in the log ends at a multiple of 4096 bytes.
+
+| Bytes | Header |
+|---|---|
+| 0-7 | `fstore1` and a line feed |
+| 8-15 | kind: 1 pack, 2 index, 3 change, 4 start |
+| 16-23 | suite |
+| 24-31 | size of the content `N` |
+| 32-63 | salt, random for each envelope |
+| 64-95 | key check |
+| 96-127 | 0 |
+
+A stored block has 65,536 bytes, of which the last 16 are its tag. Block 0 lies behind the header, so it has 65,392 bytes of content and all others 65,520.
+The last block is shorter: its tag follows the content directly.
+
+```text
+position p of the content     block                              place in the file
+p < 65392                     0                                  128 + p
+otherwise                     b = 1 + (p - 65392) / 65520        65536 b + mod(p - 65392, 65520)
+```
+
+So all blocks start at a multiple of 64 KiB, and an envelope of 1024 blocks has exactly 64 MiB, the largest size.
+
+| Suite | Block | Tag |
+|---|---|---|
+| 1 | as it is | first 16 bytes of the SHA-256 of header, number of the block, content |
+| 2 | AES-256-GCM, nonce: number of the block in 8 bytes, then 4 bytes 0. The header is authenticated with it | that of GCM |
+
+Key and key check are the 64 bytes of HKDF-SHA-256 ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869)) with the key of the domain as input, the salt, and the text `fortstore 1` as info.
+Suite 1 takes 32 zero bytes as the key of the domain.
+
+- **No nonce repeats**, because every envelope has its own salt and so its own key. An interrupted envelope is never continued but written again with a new salt.
+- **The key check** tells a wrong key from damage and binds the envelope to one key.
+- **Suite 1 has no secrets.** It is for caches and tests. A domain with a key refuses envelopes of suite 1.
+- **Size and kind** are readable, and with them how much changes when. Content, names, hashes and sizes of single values are not.
+
+## Values and pieces
+
+A value is a sequence of bytes, and its name is their hash. Up to 1 MiB it is one record. A larger one is cut into pieces, and its record is the list of them,
+each with hash (32 bytes) and size. Pieces are values themselves.
+
+A piece ends after its byte number `i`, counted from 1, at the first place where
+
+```text
+i >= 262144 and h < 2^44,   or i = 4194304,   or the value ends
+
+h = 0 at the start of the piece,   h = mod(2 h + t(byte), 2^64) for each byte
+t(byte) = first 8 bytes of the SHA-256 of this one byte, as a number from 0 to 2^64 - 1
+```
+
+A byte leaves `h` after 64 steps, so an insertion moves only the borders near it. Pieces have about 1.1 MiB on average.
+Another way of cutting is no error for a reader, it only finds fewer equal parts.
+
+The hash of the whole value is computed when it is stored and compared again when the whole value is read. A part is covered by the tags of its blocks.
+
+## Pack
+
+The content of a pack are the records one after another, each starting at a multiple of 8, and at the end the table and its number of entries.
+
+| Bytes | Entry of a table |
+|---|---|
+| 0-31 | hash of the value |
+| 32-39 | pack: 0 here, in an index file its place in the list of packs, from 1 |
+| 40-47 | position in the content of the pack |
+| 48-55 | size of the record |
+| 56-63 | kind: 1 the bytes themselves, 2 list of pieces |
+
+Entries are sorted by hash. A pack is written once and never changed.
+
+## Index file
+
+An index file joins the tables of several packs. Its content is: number of packs, number of entries, for each pack its hash and the size of its content (40 bytes), 0 up to a multiple of 64,
+then the entries sorted by hash.
+
+Hashes are evenly spread, so the entry of a hash lies near the place `hash / 2^256 * number of entries`. A search reads one or two blocks and needs no index in RAM.
+Every index file can be made again from its packs.
+
+## Map
+
+A map has keys of 1 to 1024 bytes, sorted. It is a tree, and each node is a value.
+
+```text
+level of the node             0 for leaves
+number of entries
+for each entry:
+    size of the key           4 bytes
+    kind                      4 bytes: 0 removed, 1 inline, 2 hash, 3 node below
+    size of what follows the key       8 bytes
+    key
+    inline: the value,   hash: hash and size of the value,   removed: number of the change and time,
+    node below: its hash and the number of entries in all leaves under it
+```
+
+- A value of up to 128 bytes is always inline, a larger one always a hash.
+- The key of an entry above the leaves is the last key of the node below.
+- **Node borders follow from the keys.** Let `z` be the number of zero bits at the start of the SHA-256 of a key, highest bit of its first byte first. On level `l` a node ends after
+  an entry whose key has `z >= 7 (l + 1)`, after 1024 entries, and at the end of the map. Nodes have 128 entries on average.
+- Levels are added until one has a single node. That is the root, and its hash is the name of the map. The empty map is a leaf without entries.
+
+So two maps with the same entries are the same value, in whatever order they came about. Two maps are compared by descending only where hashes differ.
+
+`removed` appears in maps that are joined with others: in the map of names, and in a map of changes to another one. It remains until all places know it.
+
+## Change
+
+A change is one envelope in the log. Its number is one more than that of the change before.
+
+| Bytes | Content |
+|---|---|
+| 0-7 | number |
+| 8-15 | time in nanoseconds since 1970, UTC |
+| 16-47 | key check of the change before, 0 for the first one |
+| 48-55 | 1 if everything it needs was permanent before it, otherwise 0 |
+| 56-63 | number of items |
+
+The items follow, each starting at a multiple of 8 with its kind and the size of the rest:
+
+| Kind | Rest |
+|---|---|
+| 1 value | the bytes. Small values need no pack at first |
+| 2 pack is there | hash of the pack |
+| 3 pack is gone | hash of the pack |
+| 4 name | one entry in the form of a map. Inline: kind of what it names (8 bytes: 1 value, 2 map) and hash. `removed`: nothing follows the key |
+
+A change is valid if all its tags are right, its number follows and it names the change before. It takes effect as a whole.
+
+## Start
+
+`start` has two places of 4096 bytes, each for one envelope. The valid one with the larger number counts, and a new one overwrites the other.
+
+| Bytes | Content |
+|---|---|
+| 0-7 | number of the last change that is contained |
+| 8-39 | key check of this change |
+| 40-71 | root of the map of names |
+| 72-79 | number of index files, at most 100 |
+| 80- | their hashes |
+
+The state is this one and the later changes in the log. The map of names has the entries of the changes with kind 4, each followed by number and time of the change.
+
+## Order of writing
+
+A change that shall survive a power cut:
+
+1. Write the pack in `new`, sync the file, rename it to its hash, sync the folder.
+2. Take the lock. Read the changes that others have added. If a pack is gone that the new change relies on, give the lock back and store its values again.
+3. Check the conditions, for instance that a name still has its old value. Add the change at the next multiple of 4096 bytes, sync the log, release the lock.
+
+Only now is it confirmed. A cache leaves out the syncs and writes 0 into bytes 48-55. After a power cut its values may be missing, and then they are computed again.
+
+A new start record, from time to time: write the nodes of the map of names and an index file, sync them, overwrite the older place, sync. The next change begins a new log file. A log file is deleted when neither of the
+two start records needs it.
+
+Reading takes no lock. If a file is gone, the reader reads the start record again.
+
+## After a crash
+
+1. Take the start record with the larger number that is valid.
+2. Read the log from there. The first change that is not valid is the end, if no valid change with a larger number follows at a later multiple of 4096. If one follows, the log is damaged, and that is an error.
+   The next writer takes the lock and cuts the log off at its end.
+3. Delete what lies in `new`, and packs that neither an index file nor a change names.
+
+If both start records are damaged, the index files are made again from the tables of the packs, and the names from the logs that still exist and the last map of names that a person chooses. A second store holds both and is the better way.
+
+Damage of the last change alone looks like a power cut, so this change is lost without an error. Only a second place tells the difference.
+
+## Removal of values
+
+Whatever a name leads to is kept. A pack with little of this is copied into a new one without the rest. Then one change says that the new pack is there and the old one gone. The file is
+deleted when neither start record nor any later change in the logs needs it.
+
+## Example
+
+`test/example` has two domains with the same content, one in suite 1 and one in suite 2 with the 32 bytes 0, 1, ..., 31 as its key.
+
+```text
+$ test/format.py show test/example
+domain 0000000000000001, change 2
+greeting: removed by change 2
+note: value 8454f1ad... 'A small value lies in the log.'
+project: map 6efb3fc1fdfd136ac7375e8baebad5523f7b9c6c6c4c4469e50f29add503fe5f
+    hello.txt: 'Hello, store'
+    large.txt: value ba6ab297dbb2bcbc66d54fb768e01920acb58b5552455834f4563807cbd46efb 300 bytes
+```
+
+`test/format.py check` writes the example again and compares all bytes. It also changes bytes, exchanges blocks, tears the last change of a log in all kinds of ways
+and compares what a reader finds. Measured there:
+
+| | |
+|---|---|
+| 24 MiB of random bytes | 23 pieces, 1.04 MiB on average |
+| 8 bytes inserted in the middle | 1 new piece |
+| map of 200,000 entries | 3 levels, 131 entries in a leaf on average, largest node 60 KB |
+| 11 changed entries in it | 19 new nodes of 1,543 |
+
+## Open
+
+- Measure sizes of blocks, pieces and nodes with real data before version 1 is fixed.
+- File that holds the key of a domain under a passphrase, a security key or a chip.
+- Proof that a store was not set back to an older state: the latest number, signed, at a second place.
+- Values above 1.6 TB, whose list of pieces does not fit into one pack.
+- The hash of one large value uses one core, about 2 GB/s.
+- Several places: home of a name, branches, copies and parity of packs.
+- Addresses of envelopes on the bare disk, with FortOS.
