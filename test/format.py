@@ -229,7 +229,7 @@ def read_table(pack):
 def make_index(packs):
     """packs: list of hash, size of the content, table"""
     content = numbers(len(packs), sum(len(table) for _, _, table in packs))
-    content = fill(content + b"".join(name + numbers(size) for name, size, _ in packs), 64)
+    content = fill(content + b"".join(name + numbers(size, 0) for name, size, _ in packs), 64)
     entries = [line[:32] + numbers(k + 1) + line[40:] for k, (_, _, table) in enumerate(packs) for line in table]
     return content + b"".join(sorted(entries))
 
@@ -237,7 +237,7 @@ def make_index(packs):
 def look_up(index, name):
     """Hash of the pack, position, size, kind, or None. Reads near the expected place."""
     n_packs, n = struct.unpack("<qq", index.read(0, 16))
-    start = 16 + 40 * n_packs
+    start = 16 + 48 * n_packs
     start += -start % 64
     low, high = 0, n
     guess = int.from_bytes(name, "big") * n >> 256
@@ -247,7 +247,7 @@ def look_up(index, name):
         line = index.read(start + 64 * middle, 64)
         if line[:32] == name:
             pack = number(line, 32)
-            return index.read(16 + 40 * (pack - 1), 32), *struct.unpack("<qqq", line[40:])
+            return index.read(16 + 48 * (pack - 1), 32), *struct.unpack("<qqq", line[40:])
         if line[:32] < name:
             low, guess = middle + 1, middle + step
         else:
@@ -276,11 +276,11 @@ def read_change(content):
             raise Damaged("item of a change")
         items.append((kind, content[position + 16:position + 16 + size]))
         position += 16 + size + -size % 8
-    return count, time, content[16:48], items
+    return count, time, content[16:48], items, number(content, 48)
 
 
 def read_log(file, domain_key, count, before):
-    """The valid changes after number count. An error if a later one follows the first that is not valid."""
+    """The valid changes after number count. An error if a confirmed one follows the first that is not valid."""
     file.seek(0, 2)
     size, position, found, broken = file.tell(), 0, [], False
     while position < size:
@@ -292,7 +292,10 @@ def read_log(file, domain_key, count, before):
             continue
         if change[0] > count + len(found):
             if broken or change[0] != count + len(found) + 1 or change[2] != before:
-                raise Damaged(f"log before change {change[0]}")
+                if change[4]:
+                    raise Damaged(f"log before change {change[0]}")
+                broken, position = True, envelope.end
+                continue
             found.append(change)
             before = envelope.check
         elif change[0] == count and envelope.check != before:
@@ -310,17 +313,16 @@ class Store:
         with open(f"{folder}/format", "rb") as file:
             assert file.read() == b"fortstore 1\n"
         starts = []
-        with open(f"{self.home}/start", "rb") as file:
-            for place in 0, PAGE:
-                try:
-                    starts.append((lambda e: (e.read(), e))(Envelope(file, domain_key, START, place)))
-                except Damaged:
-                    pass
+        for place in 0, 1:
+            try:
+                starts.append(self.open(f"{self.home}/start.{place}", START).read())
+            except (Damaged, FileNotFoundError):
+                pass
         if not starts:
             raise Damaged("both start records")
-        start = max((content for content, _ in starts), key=lambda content: number(content, 0))
+        start = max(starts, key=lambda content: number(content, 0))
         self.count, self.check, root = number(start, 0), start[8:40], start[40:72]
-        self.indices = [self.open(f"{self.home}/index/{start[80 + 32 * k:112 + 32 * k].hex()}", INDEX) for k in range(number(start, 72))]
+        self.indices = [self.open(f"{self.home}/index/{start[80 + 40 * k:112 + 40 * k].hex()}", INDEX) for k in range(number(start, 72))]
         self.names = {key: (kind, rest) for key, kind, rest in read_map(root, self.get)}
         # a log file is named by its first change
         logs = sorted(os.listdir(f"{self.home}/log"))
@@ -332,13 +334,13 @@ class Store:
             for change in changes:
                 self.apply(*change)
 
-    def apply(self, count, time, _, items):
+    def apply(self, count, time, _, items, __):
         self.count = count
         for kind, rest in items:
             if kind == 1:
                 self.found[sha(rest)] = rest
             elif kind == 2:
-                pack = self.open(f"{self.folder}/packs/{rest.hex()}", PACK)
+                pack = self.open(f"{self.folder}/packs/{rest[:32].hex()}", PACK)
                 for line in read_table(pack):
                     self.found[line[:32]] = (pack, *struct.unpack("<qqq", line[40:]))
             elif kind == 4:
@@ -429,10 +431,9 @@ class Writer:
         name = sha(stored)
         with open(f"{self.home}/index/{name.hex()}", "wb") as file:
             file.write(stored)
-        stored = self.seal(START, numbers(self.count) + self.check + root + numbers(1) + name)
+        stored = self.seal(START, numbers(self.count) + self.check + root + numbers(1) + name + numbers(0))
         assert len(stored) == PAGE
-        with open(f"{self.home}/start", "r+b" if self.starts else "wb") as file:
-            file.seek(PAGE * (self.starts % 2))
+        with open(f"{self.home}/start.{self.starts % 2}", "wb") as file:
             file.write(stored)
         self.starts += 1
         self.log = self.count + 1
@@ -457,7 +458,7 @@ def example(folder):
         hello = w.put(b"Hello, store\n")
         folder_map = make_map({b"hello.txt": (INLINE, b"Hello, store\n"),
                                b"large.txt": (HASH, w.put(b"0123456789" * 30) + numbers(300))}, w.put)
-        w.change([(2, w.pack()), name_is(b"greeting", 1, hello), name_is(b"project", 2, folder_map)], YEAR_2027)
+        w.change([(2, w.pack() + numbers(0)), name_is(b"greeting", 1, hello), name_is(b"project", 2, folder_map)], YEAR_2027)
         w.start()
         w.change([(1, b"A small value lies in the log.\n"), name_is(b"note", 1, sha(b"A small value lies in the log.\n")),
                   name_is_gone(b"greeting")], YEAR_2027 + 10**9)
@@ -614,8 +615,19 @@ def check_log(work):
                 pages[k] = rnd.choice([bytes(PAGE), rnd.randbytes(PAGE)])
             good &= state(whole[:last] + b"".join(pages)) == 3
         check(f"suite {2 if key else 1}: a torn change counts as a whole or not at all", good)
-        torn = whole[:begins[2] + 200] + b"?" + whole[begins[2] + 201:]
-        check(f"suite {2 if key else 1}: damage before a valid change is an error", is_refused(lambda: state(torn)))
+        flipped = bytes([whole[begins[2] + 200] ^ 1])
+        torn = whole[:begins[2] + 200] + flipped + whole[begins[2] + 201:]
+        check(f"suite {2 if key else 1}: damage before a confirmed change is an error", is_refused(lambda: state(torn)))
+        # a cache does not sync: the disk may write its changes in another order
+        os.remove(path)
+        w.count, w.check = 0, bytes(32)
+        for k in range(1, 5):
+            w.change([(1, b"y"), name_is(b"last", 1, sha(b"y")), name_is(b"%d" % k, 1, sha(b"y"))], k, permanent=int(k < 3))
+        with open(path, "rb") as file:
+            whole = file.read()
+        check(f"suite {2 if key else 1}: a lost change of a cache before a valid one of it ends the log",
+              state(whole) == 4 and state(whole[:2 * PAGE] + bytes(PAGE) + whole[3 * PAGE:]) == 2)
+        check(f"suite {2 if key else 1}: but not one before a confirmed change", is_refused(lambda: state(bytes(PAGE) + whole[PAGE:])))
 
 
 def check_start(work):
@@ -623,20 +635,17 @@ def check_start(work):
     w = Writer(folder, "0" * 16)
     w.start()
     large = random.Random(6).randbytes(3 << 20)
-    w.change([name_is(b"a", 1, w.put(large)), (2, w.pack())], 1)
+    w.change([name_is(b"a", 1, w.put(large)), (2, w.pack() + numbers(0))], 1)
     w.start()
     w.change([name_is_gone(b"a")], 2)
     store = Store(folder, "0" * 16)
     check("a removed name is told from one that never was", store.names[b"a"] == (REMOVED, numbers(2, 2)) and b"b" not in store.names)
     check("a value in pieces", store.get(sha(large)) == large)
-    path = f"{w.home}/start"
-    with open(path, "rb") as file:
-        both = file.read()
-    with open(path, "wb") as file:
-        file.write(both[:PAGE] + bytes(PAGE))
+    path = f"{w.home}/start."
+    with open(path + "1", "wb") as file:
+        file.write(bytes(PAGE))
     check("after a damaged start record the other one and the logs give the same state", Store(folder, "0" * 16).names == store.names)
-    with open(path, "wb") as file:
-        file.write(bytes(2 * PAGE))
+    os.remove(path + "0")
     check("without any it is an error", is_refused(lambda: Store(folder, "0" * 16)))
 
 

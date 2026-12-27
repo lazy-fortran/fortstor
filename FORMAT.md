@@ -27,7 +27,7 @@ State: draft. [`test/format.py`](test/format.py) writes and reads this format an
 ```text
 format                      text: "fortstore 1" and a line feed
 lock                        empty, locked by whoever adds a change
-domains/ID/start            two start records
+domains/ID/start.0, start.1 the two start records
 domains/ID/log/NUMBER       changes, the file is named by its first one, 20 decimal digits
 domains/ID/index/HASH       index files
 packs/HASH                  packs of all domains, named by the hash of the whole file
@@ -35,11 +35,12 @@ new/NAME                    files that are being written, deleted by whoever fin
 ```
 
 A domain is a project, a person or a job with a key of its own. Its `ID` has 16 hexadecimal digits and is random. Every pack belongs to one domain.
-On a bare disk and in S3 the same envelopes have other addresses. Only the lowest module differs.
+In S3 the same names are keys. On a bare disk envelopes have [addresses](#bare-disk). Only the lowest module differs.
 
 ## Envelope
 
-Every pack, index file, change and start record is an envelope: 128 bytes of header, then the content in blocks. The file or the place in the log ends at a multiple of 4096 bytes.
+Every pack, index file, change and start record is an envelope: 128 bytes of header, then the content in blocks. The file or the place in the log ends at a multiple of 4096 bytes,
+so that writing one envelope never touches another. A disk may still write only a part of these 4096 bytes. The tags notice that.
 
 | Bytes | Header |
 |---|---|
@@ -89,7 +90,7 @@ h = 0 at the start of the piece,   h = mod(2 h + t(byte), 2^64) for each byte
 t(byte) = first 8 bytes of the SHA-256 of this one byte, as a number from 0 to 2^64 - 1
 ```
 
-A byte leaves `h` after 64 steps, so an insertion moves only the borders near it. Pieces have about 1.1 MiB on average.
+For a signed integer of 64 bits `h < 2^44` is `ishft(h, -44) == 0`. A byte leaves `h` after 64 steps, so an insertion moves only the borders near it. Pieces have about 1.1 MiB on average.
 Another way of cutting is no error for a reader, it only finds fewer equal parts.
 
 The hash of the whole value is computed when it is stored and compared again when the whole value is read. A part is covered by the tags of its blocks.
@@ -110,7 +111,7 @@ Entries are sorted by hash. A pack is written once and never changed.
 
 ## Index file
 
-An index file joins the tables of several packs. Its content is: number of packs, number of entries, for each pack its hash and the size of its content (40 bytes), 0 up to a multiple of 64,
+An index file joins the tables of several packs. Its content is: number of packs, number of entries, for each pack its hash, the size of its content and its address (48 bytes), 0 up to a multiple of 64,
 then the entries sorted by hash.
 
 Hashes are evenly spread, so the entry of a hash lies near the place `hash / 2^256 * number of entries`. A search reads one or two blocks and needs no index in RAM.
@@ -159,7 +160,7 @@ The items follow, each starting at a multiple of 8 with its kind and the size of
 | Kind | Rest |
 |---|---|
 | 1 value | the bytes. Small values need no pack at first |
-| 2 pack is there | hash of the pack |
+| 2 pack is there | hash of the pack, its address |
 | 3 pack is gone | hash of the pack |
 | 4 name | one entry in the form of a map. Inline: kind of what it names (8 bytes: 1 value, 2 map) and hash. `removed`: nothing follows the key |
 
@@ -167,17 +168,17 @@ A change is valid if all its tags are right, its number follows and it names the
 
 ## Start
 
-`start` has two places of 4096 bytes, each for one envelope. The valid one with the larger number counts, and a new one overwrites the other.
+There are two start records of at most 4096 bytes. The valid one with the larger number counts, and a new one overwrites the other. They lie apart, since one fault of a disk can take neighbours.
 
 | Bytes | Content |
 |---|---|
 | 0-7 | number of the last change that is contained |
 | 8-39 | key check of this change |
 | 40-71 | root of the map of names |
-| 72-79 | number of index files, at most 100 |
-| 80- | their hashes |
+| 72-79 | number of index files, at most 96 |
+| 80- | for each its hash and address (40 bytes) |
 
-The state is this one and the later changes in the log. The map of names has the entries of the changes with kind 4, each followed by number and time of the change.
+The state is this one and the later changes in the log. 96 full index files hold about 100 million values. The map of names has the entries of the changes with kind 4, each followed by number and time of the change.
 
 ## Order of writing
 
@@ -185,9 +186,9 @@ A change that shall survive a power cut:
 
 1. Write the pack in `new`, sync the file, rename it to its hash, sync the folder.
 2. Take the lock. Read the changes that others have added. If a pack is gone that the new change relies on, give the lock back and store its values again.
-3. Check the conditions, for instance that a name still has its old value. Add the change at the next multiple of 4096 bytes, sync the log, release the lock.
+3. Check the conditions, for instance that a name still has its old value. Add the change at the next multiple of 4096 bytes, sync the log, release the lock. The sync covers the changes before it too, also those of others.
 
-Only now is it confirmed. A cache leaves out the syncs and writes 0 into bytes 48-55. After a power cut its values may be missing, and then they are computed again.
+Only now is it confirmed. A cache leaves out the syncs and writes 0 into bytes 48-55. After a power cut its last changes and any of its values may be missing, and then they are computed again.
 
 A new start record, from time to time: write the nodes of the map of names and an index file, sync them, overwrite the older place, sync. The next change begins a new log file. A log file is deleted when neither of the
 two start records needs it.
@@ -197,9 +198,10 @@ Reading takes no lock. If a file is gone, the reader reads the start record agai
 ## After a crash
 
 1. Take the start record with the larger number that is valid.
-2. Read the log from there. The first change that is not valid is the end, if no valid change with a larger number follows at a later multiple of 4096. If one follows, the log is damaged, and that is an error.
+2. Read the log from there. The first change that is not valid is the end. If a valid one with a larger number and 1 in bytes 48-55 follows at a later multiple of 4096, the log is damaged, and that is an error.
+   With 0 there the disk may have written it before the lost one, and it is lost too.
    The next writer takes the lock and cuts the log off at its end.
-3. Delete what lies in `new`, and packs that neither an index file nor a change names.
+3. Delete what lies in `new`, and packs that neither an index file nor a change names. Such a pack is never read, even if it is valid.
 
 If both start records are damaged, the index files are made again from the tables of the packs, and the names from the logs that still exist and the last map of names that a person chooses. A second store holds both and is the better way.
 
@@ -209,6 +211,13 @@ Damage of the last change alone looks like a power cut, so this change is lost w
 
 Whatever a name leads to is kept. A pack with little of this is copied into a new one without the rest. Then one change says that the new pack is there and the old one gone. The file is
 deleted when neither start record nor any later change in the logs needs it.
+
+## Bare disk
+
+The disk is divided into regions of 64 MiB, without a table of them. In a region envelopes stand one after another at multiples of 4096, and their headers give their sizes, so a region can be scanned.
+A new envelope goes behind the last one if it fits, otherwise into a free region. A region is free if nothing in it is needed by a start record, an index file or the log. It may still have old envelopes, which nobody names.
+
+The *address* of an envelope is its first byte on the disk. Where its hash is the name of a file, it is 0. The two start records lie in different regions.
 
 ## Example
 
@@ -242,4 +251,4 @@ and compares what a reader finds. Measured there:
 - Values above 1.6 TB, whose list of pieces does not fit into one pack.
 - The hash of one large value uses one core, about 2 GB/s.
 - Several places: home of a name, branches, copies and parity of packs.
-- Addresses of envelopes on the bare disk, with FortOS.
+- Places of the start records on the bare disk, and how the log goes from region to region, with FortOS.
