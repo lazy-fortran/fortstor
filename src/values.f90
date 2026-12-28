@@ -560,6 +560,13 @@ contains
     value = find_value(line(1:32))
     if (is_valid .and. value == 0) call new_value(line(1:32), n, int(position), int(length), int(kind), value)
     is_valid = is_valid .and. value > 0
+    if (.not. is_valid) return
+    if (v(value)%pack == 0) then       ! it stood in a change before. As when it was written, the pack empties the memory
+      v(value)%pack = n
+      v(value)%position = int(position)
+      waiting = waiting - 1
+      if (waiting == 0) content_length = 0
+    end if
   end subroutine take_entry
 
   subroutine make_index(first, last, length)         ! of these values, which are in packs, in content(1:length)
