@@ -5,8 +5,8 @@ module regions
   use store_disk, only: disk_bytes
   implicit none
   private
-  public :: region_size, region_count, open_regions, clear_marks, mark_region, region_of, take_region, take_place, &
-            continue_behind, writing_region, free_regions, room_left
+  public :: region_size, region_count, open_regions, take_all_regions, clear_marks, mark_region, region_of, take_region, &
+            take_place, continue_behind, writing_region, free_regions, room_left
 
   integer(int64), parameter :: region_size = 67108864_int64
   integer, parameter :: reserved = 2                 ! regions 0 and 1 hold the start records
@@ -28,6 +28,14 @@ contains
     next_place = 0
     call clear_marks()
   end subroutine open_regions
+
+  subroutine take_all_regions()        ! until it is known what is free, nothing can be written
+    integer :: r
+    do r = 1, region_count
+      is_used(r) = .true.
+    end do
+    free_regions = 0
+  end subroutine take_all_regions
 
   subroutine clear_marks()
     integer :: r

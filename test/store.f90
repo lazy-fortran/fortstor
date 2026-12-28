@@ -3,7 +3,7 @@ program test_store
   use, intrinsic :: iso_fortran_env, only: int64
   use store_disk, only: open_disk, cut_power, writes_left, random, damage_log
   use processor_ffi, only: can_seal
-  use byte_numbers, only: put_number, are_equal
+  use byte_numbers, only: put_number, copy_part, are_equal
   use values, only: put_value, start_value, add_to_value, end_value, read_value, value_size, value_hash, find_value, v, kind_pieces
   use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, inline, key_limit, rest_limit
   use key_pages, only: by_password, by_recovery, by_key, make_recovery_key, memory_blocks
@@ -39,7 +39,7 @@ program test_store
     seed(i) = 0
   end do
   call open_again(by_password)
-  key = domain_key
+  call copy_part(domain_key, 1, key, 1, 32)
   call open_again(by_recovery)
   call open_again(by_key)
   key(32) = achar(ieor(ichar(key(32)), 1))
@@ -67,6 +67,8 @@ program test_store
   end do
   call note('  power cuts and cleaning')
   if (can_seal() == 1) call check(freed > 5, 'cleaning freed regions several times')
+  call fill_log()
+  call note('  many small changes without a start record')
   call reorder()
   call note('  a disk that writes the last first')
   call lose_change()
@@ -142,9 +144,11 @@ contains
 
   subroutine open_again(kind)
     integer, intent(in) :: kind
+    writes_left = 0                    ! opening only reads, because it does not know yet what is free
     if (kind == by_password) call open_store(kind, password, 9, is_right, is_done)
     if (kind == by_recovery) call open_store(kind, recovery, 32, is_right, is_done)
     if (kind == by_key) call open_store(kind, key, 32, is_right, is_done)
+    writes_left = -1
     call check(is_right, 'the key opens the store')
     call check(is_done, 'the store is whole')
     call compare('content after opening')
@@ -255,6 +259,43 @@ contains
     call open_store(by_password, password, 9, is_right, is_done)
     call check(is_right .and. .not. is_done, 'a damaged log is noticed')
   end subroutine lose_change
+
+  ! Values that stand in the changes themselves, more than a pack takes. Opening reads them all again and must write nothing
+  subroutine fill_log()
+    integer, parameter :: count = 60, length = 300000
+    character(len=1) :: text(2), hash(32), found(100)
+    integer :: i, n, turn, found_length, kind
+    integer(int64) :: at
+    logical :: is_done
+    call sum_up(time, is_done)
+    text(1) = 'l'
+    do turn = 1, 2                     ! the second time behind what the first opening left
+      do i = 1, count
+        call make_content(200000*turn + i, 0, length)
+        call put_value(b(1:length), n)
+        call value_hash(n, hash)
+        text(2) = achar(32 + i)
+        call set_name(text, names_value, hash)
+        time = time + 1
+        call commit(time, is_done)
+        call check(is_done, 'one of many small changes')
+      end do
+      call open_again(by_password)
+      do i = 1, count
+        text(2) = achar(32 + i)
+        call name_at(find_name(text), found, found_length, kind, hash, at)
+        call read_value(find_value(hash), 0_int64, c(1:length), is_done)
+        call check(is_done, 'a value of many small changes')
+        call make_content(200000*turn + i, 0, length)
+        call check(are_equal(b(1:length), c(1:length)), 'bytes of many small changes')
+      end do
+    end do
+    do i = 1, count
+      text(2) = achar(32 + i)
+      call remove_name(text)
+    end do
+    call sum_up(time, is_done)
+  end subroutine fill_log
 
   subroutine reorder()                 ! the change reaches the disk and the pack before it does not, if nobody makes the disk wait
     logical :: is_done

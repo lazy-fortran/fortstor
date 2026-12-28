@@ -6,7 +6,8 @@ module store
   use store_disk, only: read_disk, write_disk, flush_disk, random_bytes, disk_bytes
   use byte_numbers, only: number_at, put_number, copy_part, clear_part, are_equal
   use envelopes, only: envelope, stored_size, unit, kind_pack, kind_index, kind_change, kind_start
-  use regions, only: region_size, region_count, open_regions, clear_marks, mark_region, take_region, continue_behind
+  use regions, only: region_size, region_count, open_regions, take_all_regions, clear_marks, mark_region, take_region, &
+                     continue_behind
   use packs, only: p, pack_count, open_packs, forget_packs, add_pack, set_domain_key, read_envelope, read_header
   use values, only: v, value_count, open_values, forget_values, value_hash, put_value, put_record, kind_pieces, &
                     write_pack, write_envelope, content, first_pending, make_index, add_index, add_pack_values, trouble, &
@@ -454,6 +455,7 @@ contains
     call open_keys(kind, secret, length, key, is_right)
     if (.not. is_right) return
     call set_domain_key(key)
+    call take_all_regions()
     do place = 1, 2
       call read_start(place, count(place))
     end do
