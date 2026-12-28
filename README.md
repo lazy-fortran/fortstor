@@ -32,6 +32,7 @@ build/rescue /dev/sdX FOLDER       # copies the present one, or the one named be
 ```
 
 The tests cut the power at random moments, also with a disk that writes in another order, and compare with the state that has to be there.
+`make -j8 test-seeds SEEDS=1000` repeats this with other random numbers and names those that fail.
 
 | Next | |
 |---|---|

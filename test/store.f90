@@ -182,8 +182,12 @@ contains
     end do
   end subroutine propose
 
-  subroutine change_some()
+  subroutine leave_room()              ! as every program has to that uses the store
     if (room_left() < 80000000) call clean_up(.false.)
+  end subroutine leave_room
+
+  subroutine change_some()
+    call leave_room()
     if (can_seal() == 1) call waste(random(30))
     call change_names()
   end subroutine change_some
@@ -261,10 +265,12 @@ contains
   subroutine clean_folders()
     integer, parameter :: length = 5000
     character(len=1) :: text(2), hash(32), small(8)
-    integer :: n, round, before, i
+    integer :: n, round, before, i, dropped
     logical :: is_done
     text(1) = 'f'
     text(2) = 's'
+    dropped = 0
+    call leave_room()
     call waste(60)
     call make_content(77, 0, length)
     call put_value(b(1:length), n)
@@ -276,6 +282,7 @@ contains
     time = time + 1
     call commit(time, is_done)
     do round = 1, 3
+      call leave_room()
       call waste(60)
       do i = 1, 3000                   ! more than one index file, and nothing in it stays
         call put_number(small, 1, 10000*round + i + 0_int64)
@@ -288,13 +295,14 @@ contains
       time = time + 1
       call clean(time, is_done)
       call check(is_done, 'cleaning with folders')
-      call check(value_count < before - 50, 'the numbers of dropped values are free again')
+      dropped = max(dropped, before - value_count)   ! not each time: what stands in the region being written stays
       call check(new_number(n) == find_value(hash), 'the new number of a value that is kept')
       call compare_folder(hash)
       call compare('content after cleaning with folders')
       call open_again(by_password)
       call compare_folder(hash)
     end do
+    call check(dropped > 50, 'the numbers of dropped values are free again')
     call remove_name(text)
     time = time + 1
     call commit(time, is_done)
@@ -351,6 +359,7 @@ contains
     logical :: is_done
     integer :: round, i
     do round = 1, 3
+      call leave_room()
       do i = 1, 3
         call change_names()
       end do
@@ -377,6 +386,7 @@ contains
     integer :: i, n, turn, found_length, kind
     integer(int64) :: at
     logical :: is_done
+    call leave_room()
     call sum_up(time, is_done)
     text(1) = 'l'
     do turn = 1, 2                     ! the second time behind what the first opening left

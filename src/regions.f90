@@ -6,7 +6,7 @@ module regions
   implicit none
   private
   public :: region_size, region_count, open_regions, take_all_regions, clear_marks, mark_region, region_of, take_region, &
-            take_place, continue_behind, writing_region, free_regions, room_left
+            take_place, continue_behind, writing_region, free_regions, room_left, rest_of_region
 
   integer(int64), parameter :: region_size = 67108864_int64
   integer, parameter :: reserved = 2                 ! regions 0 and 1 hold the start records
@@ -67,14 +67,17 @@ contains
     end do
   end subroutine take_region
 
+  function rest_of_region() result(r)  ! bytes behind the last envelope
+    integer(int64) :: r
+    r = 0
+    if (next_place > 0) r = region_size - 1 - mod(next_place - 1, region_size)
+  end function rest_of_region
+
   subroutine take_place(length, address)             ! for an envelope. -1 if there is none
     integer, intent(in) :: length
     integer(int64), intent(out) :: address
-    integer(int64) :: left
-    left = 0
-    if (next_place > 0) left = region_size - 1 - mod(next_place - 1, region_size)
     address = next_place
-    if (left < length) call take_region(address)
+    if (rest_of_region() < length) call take_region(address)
     if (address > 0) next_place = address + length
   end subroutine take_place
 
