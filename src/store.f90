@@ -18,14 +18,15 @@ module store
   implicit none
   private
   public :: make_store, open_store, set_name, remove_name, find_name, name_count, name_at, commit, sum_up, renew, close_gaps
-  public :: change_number
+  public :: change_number, index_entries
   public :: names_value, names_map, names_folder, name_limit
 
   integer, parameter :: names_value = 1, names_map = 2, names_folder = 3             ! what a name leads to
   integer, parameter :: item_value = 1, item_pack = 2, item_name = 4, item_goes_on = 5, item_list = 6
   integer, parameter :: name_limit = 1000, name_length = 100
   integer, parameter :: change_room = 1048576, inline_room = 524288                  ! more goes into packs
-  integer, parameter :: index_limit = 96, index_entries = 150000
+  integer, parameter :: index_limit = 96
+  integer :: index_entries = 150000                  ! values in one index file. Tests take fewer
   integer(int64), parameter :: log_part = 33554432_int64         ! a start record follows when the log has so many bytes
 
   type :: name_entry
@@ -273,6 +274,7 @@ contains
     logical, intent(out) :: is_done
     first_unindexed = 1
     call write_start(time, is_done)
+    if (is_done) call check_start(start_place + 1, is_done)
     if (is_done) call start_change(time)
     if (is_done) call write_change()   ! an empty one, as the number tells which record is newer
     if (is_done) call write_start(time, is_done)
@@ -292,6 +294,21 @@ contains
     first_unlogged = value_count + 1
     logged_packs = pack_count
   end subroutine close_gaps
+
+  ! Reads what was written, before the other record goes, which still leads to the state before
+  subroutine check_start(place, is_done)
+    integer, intent(in) :: place
+    logical, intent(out) :: is_done
+    type(envelope) :: e
+    integer :: i
+    call read_envelope((place - 1)*region_size, kind_start, e, page, is_done)
+    if (is_done) is_done = number_at(page, 1) == change_number .and. number_at(page, 81) == index_count(place)
+    do i = 1, index_count(place)
+      if (is_done) call read_envelope(index_address(index_slot(place, i)), kind_index, e, content, is_done)
+      if (is_done) is_done = number_at(content, 1) >= 1 .and. number_at(content, 9) >= 1
+    end do
+    if (.not. is_done) trouble = trouble_damage
+  end subroutine check_start
 
   subroutine write_start(time, is_done)              ! all names are committed
     integer(int64), intent(in) :: time
@@ -374,6 +391,7 @@ contains
     if (index_count(place) == index_limit) trouble = trouble_full
     if (trouble /= 0) return
     call make_index(first, last, length)
+    if (length == 0) return
     address = -1
     call write_envelope(kind_index, content(1:length), length, address, hash, check)
     index_count(place) = index_count(place) + 1

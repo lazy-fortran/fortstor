@@ -5,7 +5,8 @@ module cleaning
   use byte_numbers, only: number_at
   use regions, only: region_size, region_count, region_of, writing_region, free_regions
   use packs, only: p, pack_count, drop_pack
-  use values, only: v, value_count, value_limit, find_value, value_hash, keep_value, move_value, drop_value, write_pack, trouble
+  use values, only: v, value_count, value_limit, find_value, value_hash, keep_value, move_value, drop_value, write_pack, trouble, &
+                    trouble_damage
   use maps, only: open_map, next_in_map, hashed, key_limit, rest_limit
   use store, only: name_count, name_at, sum_up, renew, close_gaps, names_value, names_map, names_folder
   implicit none
@@ -45,6 +46,9 @@ contains
       call choose_regions(left, is_changed)
       if (.not. is_changed) exit
       call empty_regions(is_done)
+      if (.not. is_done) exit
+      call mark_names(is_done)         ! again. If something is missing now, the disk keeps the state before
+      if (.not. is_done) trouble = trouble_damage
       if (is_done) call renew(time, is_done)
     end do
     if (is_done) call close_gaps(folder)

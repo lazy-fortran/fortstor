@@ -10,7 +10,7 @@ program test_store
   use key_pages, only: by_password, by_recovery, by_key, make_recovery_key, memory_blocks
   use packs, only: domain_key
   use store, only: make_store, open_store, set_name, remove_name, find_name, name_at, commit, sum_up, change_number, names_value, &
-                   names_folder
+                   names_folder, index_entries
   use cleaning, only: start_cleaning, clean, new_number
   use regions, only: free_regions, room_left
   use checks, only: check, note
@@ -34,6 +34,7 @@ program test_store
     password(i) = word(i:i)
   end do
   memory_blocks = 64
+  index_entries = 1000
   call make_recovery_key(recovery)
   call make_store(password, 9, recovery, time, is_done)
   call check(is_done, 'a new store')
@@ -257,8 +258,8 @@ contains
   ! A program that has only seen the main folder keeps that one. What lies below it stays as well
   subroutine clean_folders()
     integer, parameter :: length = 5000
-    character(len=1) :: text(2), hash(32)
-    integer :: n, round, before
+    character(len=1) :: text(2), hash(32), small(8)
+    integer :: n, round, before, i
     logical :: is_done
     text(1) = 'f'
     text(2) = 's'
@@ -274,6 +275,10 @@ contains
     call commit(time, is_done)
     do round = 1, 3
       call waste(60)
+      do i = 1, 3000                   ! more than one index file, and nothing in it stays
+        call put_number(small, 1, 10000*round + i + 0_int64)
+        call put_value(small, n)
+      end do
       before = value_count
       call start_cleaning()
       n = find_value(hash)
