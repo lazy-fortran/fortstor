@@ -3,6 +3,8 @@
 A store for Fortran programs: values found by their hash, sorted maps of them, and names that change together or not at all. It works embedded in a program, without a server.
 [FortOS](https://github.com/lazy-fortran/fortos) keeps the files of its Linux programs in it, [fx](https://github.com/lazy-fortran/fx) and [dat](https://github.com/lazy-fortran/dat) will keep their data there.
 
+By the [architecture](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md) it moves with its history into dat as the folder `store` and stays usable by itself. New work starts there afterwards.
+
 State: the library works on a bare disk, always encrypted. Its bytes are defined in [FORMAT.md](FORMAT.md) and read by an independent program in Python.
 
 | Module in `src` | |
