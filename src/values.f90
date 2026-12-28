@@ -13,7 +13,7 @@ module values
   public :: keep_value, move_value, drop_value
   public :: open_values, find_value, value_hash, value_size, read_value, put_value, put_record, start_value, add_to_value, end_value
   public :: write_pack, write_envelope, trouble, trouble_disk, trouble_full, trouble_damage, pack_room
-  public :: content, content_length, first_pending, value_count, value_limit, forget_values
+  public :: content, content_length, first_pending, value_count, value_limit, forget_values, close_value_gaps
   public :: add_index, make_index, add_pack_values, v, kind_bytes, kind_pieces, value_record
 
   integer, parameter :: kind_bytes = 1, kind_pieces = 2
@@ -399,7 +399,7 @@ contains
     first_pending = 1
   end subroutine move_value
 
-  subroutine drop_value(n)             ! its number is not used again
+  subroutine drop_value(n)             ! its number is free again after close_value_gaps
     integer, intent(in) :: n
     integer :: s, i
     s = int(iand(v(n)%h(4), int(slot_mask, int64))) + 1
@@ -417,6 +417,30 @@ contains
       if (listed(i) == n) listed(i) = 0
     end do
   end subroutine drop_value
+
+  subroutine close_value_gaps(place)   ! none waits for a pack
+    integer, intent(inout) :: place(:)
+    integer :: i, n, s
+    do i = 1, slot_mask + 1
+      slot(i) = 0
+    end do
+    do i = 1, list_slots
+      listed(i) = 0
+    end do
+    n = 0
+    do i = 1, value_count
+      place(i) = 0
+      if (v(i)%pack <= 0) cycle
+      n = n + 1
+      place(i) = n
+      if (n < i) v(n) = v(i)
+      s = int(iand(v(n)%h(4), int(slot_mask, int64))) + 1
+      v(n)%next = slot(s)
+      slot(s) = n
+    end do
+    value_count = n
+    first_pending = n + 1
+  end subroutine close_value_gaps
 
   ! ------ Packs and index files
 

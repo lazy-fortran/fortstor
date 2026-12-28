@@ -8,8 +8,8 @@ module store
   use envelopes, only: envelope, stored_size, unit, kind_pack, kind_index, kind_change, kind_start
   use regions, only: region_size, region_count, open_regions, take_all_regions, clear_marks, mark_region, take_region, &
                      continue_behind
-  use packs, only: p, pack_count, open_packs, forget_packs, add_pack, set_domain_key, read_envelope, read_header
-  use values, only: v, value_count, open_values, forget_values, value_hash, put_value, put_record, kind_pieces, &
+  use packs, only: p, pack_count, open_packs, close_pack_gaps, forget_packs, add_pack, set_domain_key, read_envelope, read_header
+  use values, only: v, value_count, open_values, forget_values, value_hash, put_value, put_record, kind_pieces, close_value_gaps, &
                     write_pack, write_envelope, content, first_pending, make_index, add_index, add_pack_values, trouble, &
                     trouble_disk, trouble_full, trouble_damage
   use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, removed, inline, key_limit, rest_limit, entry_size, &
@@ -17,7 +17,8 @@ module store
   use key_pages, only: write_keys, open_keys
   implicit none
   private
-  public :: make_store, open_store, set_name, remove_name, find_name, name_count, name_at, commit, sum_up, renew, change_number
+  public :: make_store, open_store, set_name, remove_name, find_name, name_count, name_at, commit, sum_up, renew, close_gaps
+  public :: change_number
   public :: names_value, names_map, names_folder, name_limit
 
   integer, parameter :: names_value = 1, names_map = 2, names_folder = 3             ! what a name leads to
@@ -276,6 +277,21 @@ contains
     if (is_done) call write_change()   ! an empty one, as the number tells which record is newer
     if (is_done) call write_start(time, is_done)
   end subroutine renew
+
+  ! The values and packs that are left get the numbers from 1 on, when all stand in packs and index files. place(n) becomes the new
+  ! number of value n, 0 if it was dropped
+  subroutine close_gaps(place)
+    integer, intent(inout) :: place(:)
+    integer :: i
+    call close_pack_gaps(place)
+    do i = 1, value_count
+      if (v(i)%pack > 0) v(i)%pack = place(v(i)%pack)
+    end do
+    call close_value_gaps(place)
+    first_unindexed = value_count + 1
+    first_unlogged = value_count + 1
+    logged_packs = pack_count
+  end subroutine close_gaps
 
   subroutine write_start(time, is_done)              ! all names are committed
     integer(int64), intent(in) :: time
