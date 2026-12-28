@@ -274,6 +274,7 @@ contains
     logical, intent(out) :: is_done
     first_unindexed = 1
     call write_start(time, is_done)
+    if (is_done) call check_start(start_place + 1, is_done)
     if (is_done) call start_change(time)
     if (is_done) call write_change()   ! an empty one, as the number tells which record is newer
     if (is_done) call write_start(time, is_done)
@@ -293,6 +294,21 @@ contains
     first_unlogged = value_count + 1
     logged_packs = pack_count
   end subroutine close_gaps
+
+  ! Reads what was written, before the other record goes, which still leads to the state before
+  subroutine check_start(place, is_done)
+    integer, intent(in) :: place
+    logical, intent(out) :: is_done
+    type(envelope) :: e
+    integer :: i
+    call read_envelope((place - 1)*region_size, kind_start, e, page, is_done)
+    if (is_done) is_done = number_at(page, 1) == change_number .and. number_at(page, 81) == index_count(place)
+    do i = 1, index_count(place)
+      if (is_done) call read_envelope(index_address(index_slot(place, i)), kind_index, e, content, is_done)
+      if (is_done) is_done = number_at(content, 1) >= 1 .and. number_at(content, 9) >= 1
+    end do
+    if (.not. is_done) trouble = trouble_damage
+  end subroutine check_start
 
   subroutine write_start(time, is_done)              ! all names are committed
     integer(int64), intent(in) :: time
