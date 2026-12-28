@@ -5,8 +5,11 @@ CHAIN := $(FORTOS)/build/x86_64
 B := build/test
 .DELETE_ON_ERROR:
 TESTS := gcm envelopes argon2 store
-.PHONY: rescue test test-format test-image test-rescue $(TESTS:%=test-%)
-test: $(TESTS:%=test-%) test-format test-image test-rescue
+# Two of the random numbers that found an error: a removed name came back after a recovery, a full disk with little in it stayed full
+KNOWN_SEEDS := 123212011499 28110936777308999
+SEEDS ?= 50
+.PHONY: rescue test test-seeds test-format test-image test-rescue $(TESTS:%=test-%)
+test: $(TESTS:%=test-%) test-format test-image test-rescue $(KNOWN_SEEDS:%=test-seed-%)
 
 $(FORTOS)/Makefile:
 	@mkdir -p $(@D)
@@ -55,6 +58,15 @@ $(TESTS:%=test-%): test-%: $(B)/%-fast $(B)/%-plain $(B)/%-host
 	$(CHAIN)/starter $(B)/$*-fast
 	$(CHAIN)/starter $(B)/$*-plain
 	$(B)/$*-host
+
+# The store test with other random numbers. One run takes about 10 s and 1.2 GB of memory
+$(B)/seed-%.f90: $(B)/store.f90
+	sed 's/state = 88172645463325252_int64/state = $*_int64/' $< > $@
+	grep -q 'state = $*_int64' $@
+test-seed-%: $(B)/seed-%-fast
+	@$(CHAIN)/starter $< > $(B)/seed-$*.log || { echo "fails: make test-seed-$*"; exit 1; }
+test-seeds:
+	$(MAKE) -k $$(for i in $$(seq $(SEEDS)); do echo test-seed-$$(od -An -N7 -tu8 /dev/urandom | tr -d ' '); done)
 
 # The format by itself, and a store of the library read by an independent program
 test-format:

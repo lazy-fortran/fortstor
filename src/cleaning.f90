@@ -3,7 +3,7 @@
 module cleaning
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at
-  use regions, only: region_size, region_count, region_of, writing_region, free_regions
+  use regions, only: region_size, region_count, region_of, writing_region, free_regions, rest_of_region
   use packs, only: p, pack_count, drop_pack
   use values, only: v, value_count, value_limit, find_value, value_hash, keep_value, move_value, drop_value, write_pack, trouble, &
                     trouble_damage
@@ -186,7 +186,10 @@ contains
       alive(r) = alive(r) + v(i)%size
     end do
     is_any = .false.
-    room = min(left, max(0, free_regions - kept_regions)*region_size/2)
+    room = (free_regions - kept_regions)*region_size/2
+    ! A full disk with little alive in every region would stay full otherwise, as after a recovery. Index files need room too
+    if (free_regions <= kept_regions) room = (free_regions*region_size + rest_of_region())/4
+    room = min(left, room)
     do
       best = 0
       do r = 1, region_count

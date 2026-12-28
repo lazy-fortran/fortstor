@@ -562,6 +562,7 @@ contains
     do i = 0, recent - 1               ! the latest first. What does not fit in memory any more stands in packs
       at = change_number - i
       if (at < 1) exit
+      if (is_done .and. at <= best_start) exit       ! the map has them. A name removed before it would come back
       place = int(mod(at, int(recent, int64))) + 1
       if (recent_number(place) == at) call take_old_change(recent_address(place))
     end do
