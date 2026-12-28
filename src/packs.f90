@@ -8,7 +8,7 @@ module packs
                        size_of_block, kind_pack
   implicit none
   private
-  public :: pack, p, pack_count, pack_limit, open_packs, add_pack, drop_pack, forget_packs, read_part, &
+  public :: pack, p, pack_count, pack_limit, open_packs, add_pack, drop_pack, close_pack_gaps, forget_packs, read_part, &
             set_domain_key, read_header, read_envelope, domain_key
 
   integer, parameter :: slot_count = 1024, run_limit = 16, pack_slots = 65536
@@ -81,7 +81,7 @@ contains
     end do
   end subroutine add_pack
 
-  subroutine drop_pack(n)              ! its number is not used again
+  subroutine drop_pack(n)              ! its number is free again after close_pack_gaps
     integer, intent(in) :: n
     integer :: s, i
     s = int(iand(p(n)%address/unit, pack_slots - 1_int64)) + 1
@@ -99,6 +99,26 @@ contains
       cached_block(i) = -1
     end do
   end subroutine drop_pack
+
+  subroutine close_pack_gaps(place)    ! place(n) becomes the new number of pack n, 0 if it was dropped
+    integer, intent(inout) :: place(:)
+    integer :: i, n, s
+    do i = 1, pack_slots
+      pack_slot(i) = 0
+    end do
+    n = 0
+    do i = 1, pack_count
+      place(i) = 0
+      if (p(i)%address <= 0) cycle
+      n = n + 1
+      place(i) = n
+      if (n < i) p(n) = p(i)
+      s = int(iand(p(n)%address/unit, pack_slots - 1_int64)) + 1
+      p(n)%next = pack_slot(s)
+      pack_slot(s) = n
+    end do
+    pack_count = n
+  end subroutine close_pack_gaps
 
   function slot_of(address) result(r)
     integer(int64), intent(in) :: address

@@ -7,14 +7,16 @@ module cleaning
   use packs, only: p, pack_count, drop_pack
   use values, only: v, value_count, value_limit, find_value, value_hash, keep_value, move_value, drop_value, write_pack, trouble
   use maps, only: open_map, next_in_map, hashed, key_limit, rest_limit
-  use store, only: name_count, name_at, sum_up, renew, names_value, names_map, names_folder
+  use store, only: name_count, name_at, sum_up, renew, close_gaps, names_value, names_map, names_folder
   implicit none
   private
-  public :: start_cleaning, clean
+  public :: start_cleaning, clean, new_number
 
   integer, parameter :: format_bits = 61440, folder_bits = 16384           ! of the mode of a file: S_IFMT and S_IFDIR of inode(7)
   integer, parameter :: kept_regions = 1             ! stays free while values move, for index files
-  integer, allocatable :: folder(:)                  ! values that are folders and have to be read
+  integer(int64), parameter :: most_moved = 1073741824_int64               ! bytes in one cleaning, so that nobody waits for minutes
+  integer, allocatable :: folder(:)                  ! values that are folders and have to be read. After cleaning new numbers
+  logical, allocatable :: is_listed(:)               ! in folder. A folder may be alive without anybody having read it
   integer :: folders, read_folders
   integer(int64), allocatable :: alive(:)            ! bytes in each region
   logical, allocatable :: has_pack(:), is_going(:)
@@ -32,17 +34,27 @@ contains
     integer(int64), intent(in) :: time
     logical, intent(out) :: is_done
     logical :: is_changed
+    integer(int64) :: left
     call sum_up(time, is_done)
-    if (.not. allocated(folder)) allocate (folder(value_limit), alive(region_count), has_pack(region_count), is_going(region_count))
+    if (.not. allocated(folder)) allocate (folder(value_limit), is_listed(value_limit), alive(region_count), &
+                                             has_pack(region_count), is_going(region_count))
     if (is_done) call mark_names(is_done)
     is_changed = .true.
+    left = most_moved
     do while (is_done .and. is_changed)
-      call choose_regions(is_changed)
+      call choose_regions(left, is_changed)
       if (.not. is_changed) exit
       call empty_regions(is_done)
       if (is_done) call renew(time, is_done)
     end do
+    if (is_done) call close_gaps(folder)
   end subroutine clean
+
+  function new_number(n) result(r)     ! of a value that was kept, right after cleaning. Numbers of dropped ones are used again
+    integer, intent(in) :: n
+    integer :: r
+    r = folder(n)
+  end function new_number
 
   subroutine mark_names(is_done)
     logical, intent(out) :: is_done
@@ -50,6 +62,9 @@ contains
     integer :: i, n, length, kind
     integer(int64) :: time
     is_done = .true.
+    do i = 1, value_count
+      is_listed(i) = .false.
+    end do
     folders = 0
     read_folders = 0
     do i = 1, name_count
@@ -73,8 +88,8 @@ contains
     integer :: n
     n = find_value(hash)
     if (n == 0) return
-    if (v(n)%is_alive) return
-    v(n)%is_alive = .true.
+    if (is_listed(n)) return
+    is_listed(n) = .true.
     folders = folders + 1
     folder(folders) = n
   end subroutine add_folder
@@ -115,7 +130,8 @@ contains
   end subroutine mark_map
 
   ! Those with the least alive, as many as surely fit into half of the free regions
-  subroutine choose_regions(is_any)
+  subroutine choose_regions(left, is_any)
+    integer(int64), intent(inout) :: left            ! so much may still move
     logical, intent(out) :: is_any
     integer :: i, r, best
     integer(int64) :: room
@@ -133,7 +149,7 @@ contains
       alive(r) = alive(r) + v(i)%size
     end do
     is_any = .false.
-    room = max(0, free_regions - kept_regions)*region_size/2
+    room = min(left, max(0, free_regions - kept_regions)*region_size/2)
     do
       best = 0
       do r = 1, region_count
@@ -148,6 +164,7 @@ contains
       is_going(best) = .true.
       is_any = .true.
       room = room - alive(best)
+      left = left - alive(best)
     end do
   end subroutine choose_regions
 

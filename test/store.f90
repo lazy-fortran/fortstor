@@ -4,12 +4,14 @@ program test_store
   use store_disk, only: open_disk, cut_power, writes_left, random, damage_log
   use processor_ffi, only: can_seal
   use byte_numbers, only: put_number, copy_part, are_equal
-  use values, only: put_value, start_value, add_to_value, end_value, read_value, value_size, value_hash, find_value, v, kind_pieces
-  use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, inline, key_limit, rest_limit
+  use values, only: put_value, start_value, add_to_value, end_value, read_value, value_size, value_hash, find_value, v, &
+                    kind_pieces, keep_value, value_count
+  use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, inline, hashed, key_limit, rest_limit
   use key_pages, only: by_password, by_recovery, by_key, make_recovery_key, memory_blocks
   use packs, only: domain_key
-  use store, only: make_store, open_store, set_name, remove_name, find_name, name_at, commit, sum_up, change_number, names_value
-  use cleaning, only: start_cleaning, clean
+  use store, only: make_store, open_store, set_name, remove_name, find_name, name_at, commit, sum_up, change_number, names_value, &
+                   names_folder
+  use cleaning, only: start_cleaning, clean, new_number
   use regions, only: free_regions, room_left
   use checks, only: check, note
   implicit none
@@ -67,6 +69,8 @@ program test_store
   end do
   call note('  power cuts and cleaning')
   if (can_seal() == 1) call check(freed > 5, 'cleaning freed regions several times')
+  if (can_seal() == 1) call clean_folders()
+  call note('  folders after cleaning')
   call fill_log()
   call note('  many small changes without a start record')
   call reorder()
@@ -250,11 +254,86 @@ contains
     call compare('content after cleaning')
   end subroutine clean_up
 
+  ! A program that has only seen the main folder keeps that one. What lies below it stays as well
+  subroutine clean_folders()
+    integer, parameter :: length = 5000
+    character(len=1) :: text(2), hash(32)
+    integer :: n, round, before
+    logical :: is_done
+    text(1) = 'f'
+    text(2) = 's'
+    call waste(60)
+    call make_content(77, 0, length)
+    call put_value(b(1:length), n)
+    call value_hash(n, hash)
+    call put_folder(32768, length, hash)
+    call put_folder(16384, 0, hash)
+    call put_folder(16384, 0, hash)
+    call set_name(text, names_folder, hash)
+    time = time + 1
+    call commit(time, is_done)
+    do round = 1, 3
+      call waste(60)
+      before = value_count
+      call start_cleaning()
+      n = find_value(hash)
+      call keep_value(n, is_done)
+      time = time + 1
+      call clean(time, is_done)
+      call check(is_done, 'cleaning with folders')
+      call check(value_count < before - 50, 'the numbers of dropped values are free again')
+      call check(new_number(n) == find_value(hash), 'the new number of a value that is kept')
+      call compare_folder(hash)
+      call compare('content after cleaning with folders')
+      call open_again(by_password)
+      call compare_folder(hash)
+    end do
+    call remove_name(text)
+    time = time + 1
+    call commit(time, is_done)
+  end subroutine clean_folders
+
+  subroutine put_folder(mode, size, hash)            ! with one entry, that leads to hash. Then hash is that of the folder
+    integer, intent(in) :: mode, size
+    character(len=1), intent(inout) :: hash(:)
+    character(len=1) :: key(1), rest(56)
+    logical :: is_done
+    key(1) = 'a'
+    call put_number(rest, 1, int(mode, int64))
+    call put_number(rest, 9, time)
+    call put_number(rest, 17, int(size, int64))
+    call copy_part(hash, 1, rest, 25, 32)
+    call start_map()
+    call add_to_map(key, hashed, rest)
+    call end_map(hash, is_done)
+    call check(is_done, 'a folder')
+  end subroutine put_folder
+
+  subroutine compare_folder(hash)
+    character(len=1), intent(in) :: hash(:)
+    character(len=1) :: key(key_limit), rest(rest_limit), next(32)
+    integer :: level, length, kind, rest_length
+    logical :: is_done
+    call copy_part(hash, 1, next, 1, 32)
+    do level = 1, 3
+      call open_map(next, is_done)
+      if (is_done) call next_in_map(key, length, kind, rest, rest_length, is_done)
+      call check(is_done .and. kind == hashed, 'a folder below the main one')
+      call copy_part(rest, 25, next, 1, 32)
+    end do
+    call read_value(find_value(next), 0_int64, c(1:5000), is_done)
+    call make_content(77, 0, 5000)
+    call check(is_done .and. are_equal(b(1:5000), c(1:5000)), 'a file below the main folder')
+  end subroutine compare_folder
+
   ! A bit changes in a confirmed change that has another one behind it. That is no power cut and must not pass as one
   subroutine lose_change()
+    integer(int64) :: before
     call sum_up(time, is_done)
-    call change_names()
-    call change_names()
+    before = change_number
+    do while (change_number < before + 2)            ! removing a name that is not there writes nothing
+      call change_names()
+    end do
     call damage_log()
     call open_store(by_password, password, 9, is_right, is_done)
     call check(is_right .and. .not. is_done, 'a damaged log is noticed')
