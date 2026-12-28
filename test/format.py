@@ -5,12 +5,14 @@ format.py check           checks of the format itself, a few seconds
 format.py example FOLDER  writes the example, always with the same bytes
 format.py show FOLDER     reads a store without a key and prints its names
 format.py disk FILE       checks the store on a bare disk that test/image.f90 of the library wrote
+format.py rescue FILE PROGRAM  lets tools/rescue.f90 copy the folders of that store, as it is and damaged
 """
 import hashlib
 import hmac
 import os
 import random
 import struct
+import subprocess
 import sys
 import tempfile
 
@@ -731,23 +733,64 @@ def check_example():
     check("both domains of the example say the same", shown[0].split("\n")[1:] == shown[1].split("\n")[1:])
 
 
-def check_disk(path, disk):
-    """The store of test/image.f90: values of these sizes, which are the starts of one sequence, and a map."""
+def fill_disk(path, disk):
     with open(path, "rb") as file:
         while head := file.read(16):
             place, length = struct.unpack("<qq", head)
             disk.seek(place)
             disk.write(file.read(length))
+    disk.truncate(402653184)
+    disk.flush()
+
+
+def sequence(count):
     values, x = bytearray(), 1
-    for _ in range(9000000):
+    for _ in range(count):
         x = x * 48271 % 2147483647
         values.append(x // 8 % 256)
+    return bytes(values)
+
+
+def check_rescue(path, program, work):
+    disk = f"{work}/disk"
+    with open(disk, "w+b") as file:
+        fill_disk(path, file)
+    folders = {"f%04d" % k for k in range(1, 1201)}
+    for state in "intact", "without start records":
+        if state != "intact":
+            with open(disk, "r+b") as file:
+                for place in 0, REGION:
+                    file.seek(place)
+                    file.write(bytes(PAGE))
+        goal = f"{work}/{state}"
+        run = subprocess.run([program, disk, goal, "f"], input=b"pppp\n", capture_output=True, check=False)
+        check(f"{state}: rescued", run.returncode == 0)
+        if run.returncode != 0:
+            print(run.stderr.decode(errors="replace")[-2000:])
+            continue
+        check(f"{state}: names", set(os.listdir(goal)) == folders | {"a", "b", "l"})
+        check(f"{state}: link", os.readlink(f"{goal}/l") == "a")
+        check(f"{state}: modes", [os.stat(f"{goal}/{n}").st_mode for n in ("a", "b", "f0001")] == [0o100644, 0o100750, 0o40700])
+        with open(f"{goal}/a", "rb") as small, open(f"{goal}/b", "rb") as large:
+            check(f"{state}: files", small.read() == b"xxxxx" and large.read() == sequence(600000))
+        inner = set()
+        for name in folders:
+            for file in os.listdir(f"{goal}/{name}"):
+                with open(f"{goal}/{name}/{file}", "rb") as content:
+                    inner.add((file, content.read()))
+        check(f"{state}: files in folders", inner == {("n", b"xxxxx")} and all(len(os.listdir(f"{goal}/{n}")) == 1 for n in folders))
+
+
+def check_disk(path, disk):
+    """The store of test/image.f90: values of these sizes, which are the starts of one sequence, and a map."""
+    fill_disk(path, disk)
+    values = sequence(9000000)
     store = Disk(disk, b"pppp")
     check("the recovery key opens the same store", open_lock(disk, 2, b"r" * 32) == store.key)
     for k, size in enumerate((0, 70000, 600000, 9000000)):
         kind, rest = store.names[b"n%d" % (k + 1)]
         check(f"value of {size} bytes", kind == INLINE and number(rest, 0) == 1 and store.get(rest[8:40]) == values[:size])
-    content = bytes(values)
+    content = values
     _, rest = store.names[b"n4"]
     parts = [sha(part) for part in pieces(content)]
     stored = store.found.get(rest[8:40])
@@ -778,6 +821,10 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "disk":
         with tempfile.TemporaryFile() as disk:
             check_disk(sys.argv[2], disk)
+        sys.exit(check.failed > 0)
+    elif len(sys.argv) == 4 and sys.argv[1] == "rescue":
+        with tempfile.TemporaryDirectory() as work:
+            check_rescue(sys.argv[2], sys.argv[3], work)
         sys.exit(check.failed > 0)
     else:
         sys.exit(__doc__)

@@ -5,8 +5,8 @@ CHAIN := $(FORTOS)/build/x86_64
 B := build/test
 .DELETE_ON_ERROR:
 TESTS := gcm envelopes argon2 store
-.PHONY: test test-format test-image $(TESTS:%=test-%)
-test: $(TESTS:%=test-%) test-format test-image
+.PHONY: rescue test test-format test-image test-rescue $(TESTS:%=test-%)
+test: $(TESTS:%=test-%) test-format test-image test-rescue
 
 $(FORTOS)/Makefile:
 	@mkdir -p $(@D)
@@ -35,6 +35,12 @@ $(B)/%.f90:
 $(B)/%.a2: $(B)/%.f90 $(CHAIN)/f1
 	$(CHAIN)/starter $(CHAIN)/f1 < $< > $@
 
+# For Linux: copies the files of a damaged store to a folder
+rescue: build/rescue
+build/rescue: $(FROM_FORTOS) $(ENVELOPES) tools/file_disk.f90 $(LIBRARY) tools/rescue.f90 src/processor_none.f90 test/host.f90
+	@mkdir -p $@-files
+	gfortran -std=f2018 -Wall -Wextra -Werror -Wno-integer-division -Wno-unused-function -O2 -J $@-files -o $@ $^ $(FORTOS)/tests/host/hashing.f90 $(FORTOS)/tests/host/bytes.f90
+
 # With the instructions of the processor, without them, and by gfortran
 $(B)/%-fast: $(B)/%.a2 src/processor_x86_64.a2
 	cat $< $(RUNTIME) $(MACHINE) src/processor_x86_64.a2 $(FORTOS)/kernel/hardware/x86_64/hashing.a2 | $(CHAIN)/starter $(CHAIN)/a2 > $@
@@ -53,6 +59,9 @@ $(TESTS:%=test-%): test-%: $(B)/%-fast $(B)/%-plain $(B)/%-host
 # The format by itself, and a store of the library read by an independent program
 test-format:
 	python3 test/format.py check
-test-image: $(B)/image-fast
-	$(CHAIN)/starter $(B)/image-fast > $(B)/image
-	python3 test/format.py disk $(B)/image
+$(B)/image: $(B)/image-fast
+	$(CHAIN)/starter $< > $@
+test-image: $(B)/image
+	python3 test/format.py disk $<
+test-rescue: $(B)/image build/rescue
+	python3 test/format.py rescue $< build/rescue
