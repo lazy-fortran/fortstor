@@ -238,6 +238,9 @@ The *address* of an envelope is its first byte, counted from the start of the st
 **Start records.** They lie at the start of regions 0 and 1. Behind each, at byte 4096 of the region, stands the same [key page](#key-page). The rest of these two regions is unused.
 A store on a bare disk has one domain in version 1.
 
+**Copy of the start record.** Each start record is written among the packs as well, before its own place. Nothing names this copy. If both places are damaged, a search of the whole disk
+finds it, and with it the names that have not changed since.
+
 **Log.** The start record names the place of the next change. The log goes on in another region only together with a start record: when half of a region is full, a change with a single item of kind 5 names a free region,
 then the new start record names it too. So whoever has to use the older record still finds the way.
 

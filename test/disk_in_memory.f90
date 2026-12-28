@@ -6,7 +6,7 @@ module store_disk
   private
   external :: put_byte
   public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, open_disk, cut_power, writes_left, &
-            damage_log, show_disk, random
+            damage_log, wipe, show_disk, random
 
   integer, parameter :: sector = 512
   character(len=1), allocatable :: now(:), safe(:)   ! what a reader sees, what is there after a power cut
@@ -134,6 +134,15 @@ contains
     at = int(change_before) + 200
     now(at) = achar(ieor(ichar(now(at)), 1))
   end subroutine damage_log
+
+  subroutine wipe(at, count)
+    integer, intent(in) :: at, count
+    integer :: i
+    do i = at + 1, at + count
+      now(i) = achar(0)
+      safe(i) = achar(0)
+    end do
+  end subroutine wipe
 
   subroutine show_disk()               ! to the output: address and length in 8 bytes each and the bytes, for all that was written
     character(len=1) :: head(16)

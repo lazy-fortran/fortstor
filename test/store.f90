@@ -1,7 +1,7 @@
 ! Keeps the state that a store should have beside it and compares, also after power cuts at random places.
 program test_store
   use, intrinsic :: iso_fortran_env, only: int64
-  use store_disk, only: open_disk, cut_power, writes_left, random, damage_log
+  use store_disk, only: open_disk, cut_power, writes_left, random, damage_log, wipe
   use processor_ffi, only: can_seal
   use byte_numbers, only: put_number, copy_part, are_equal
   use values, only: put_value, start_value, add_to_value, end_value, read_value, value_size, value_hash, find_value, v, &
@@ -10,8 +10,8 @@ program test_store
   use key_pages, only: by_password, by_recovery, by_key, make_recovery_key, memory_blocks
   use packs, only: domain_key
   use store, only: make_store, open_store, set_name, remove_name, find_name, name_at, commit, sum_up, change_number, names_value, &
-                   names_folder, index_entries
-  use cleaning, only: start_cleaning, clean, new_number
+                   names_folder, index_entries, recover_store
+  use cleaning, only: start_cleaning, clean, new_number, restart
   use regions, only: free_regions, room_left
   use checks, only: check, note
   implicit none
@@ -72,6 +72,8 @@ program test_store
   if (can_seal() == 1) call check(freed > 5, 'cleaning freed regions several times')
   if (can_seal() == 1) call clean_folders()
   call note('  folders after cleaning')
+  call recover()
+  call note('  without start records')
   call fill_log()
   call note('  many small changes without a start record')
   call reorder()
@@ -343,6 +345,30 @@ contains
     call open_store(by_password, password, 9, is_right, is_done)
     call check(is_right .and. .not. is_done, 'a damaged log is noticed')
   end subroutine lose_change
+
+  ! Both start records are gone, and with them the way to all index files
+  subroutine recover()
+    logical :: is_done
+    integer :: round, i
+    do round = 1, 3
+      do i = 1, 3
+        call change_names()
+      end do
+      if (round == 2) call sum_up(time, is_done)
+      call wipe(0, 4096)
+      call wipe(67108864, 4096)
+      call open_store(by_password, password, 9, is_right, is_done)
+      call check(is_right .and. .not. is_done, 'without start records the store does not open')
+      call recover_store(by_password, password, 9, is_right, is_done)
+      call check(is_right .and. is_done, 'recovery finds names')
+      call compare('content after recovery')
+      time = time + 1
+      call restart(time, is_done)
+      call check(is_done, 'the store goes on after recovery')
+      call open_again(by_password)
+      call change_names()
+    end do
+  end subroutine recover
 
   ! Values that stand in the changes themselves, more than a pack takes. Opening reads them all again and must write nothing
   subroutine fill_log()

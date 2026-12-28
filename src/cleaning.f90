@@ -8,10 +8,10 @@ module cleaning
   use values, only: v, value_count, value_limit, find_value, value_hash, keep_value, move_value, drop_value, write_pack, trouble, &
                     trouble_damage
   use maps, only: open_map, next_in_map, hashed, key_limit, rest_limit
-  use store, only: name_count, name_at, sum_up, renew, close_gaps, names_value, names_map, names_folder
+  use store, only: name_count, name_at, sum_up, renew, close_gaps, go_on_after_recovery, names_value, names_map, names_folder
   implicit none
   private
-  public :: start_cleaning, clean, new_number
+  public :: start_cleaning, clean, new_number, restart
 
   integer, parameter :: format_bits = 61440, folder_bits = 16384           ! of the mode of a file: S_IFMT and S_IFDIR of inode(7)
   integer, parameter :: kept_regions = 1             ! stays free while values move, for index files
@@ -37,8 +37,7 @@ contains
     logical :: is_changed
     integer(int64) :: left
     call sum_up(time, is_done)
-    if (.not. allocated(folder)) allocate (folder(value_limit), is_listed(value_limit), alive(region_count), &
-                                             has_pack(region_count), is_going(region_count))
+    call take_memory()
     if (is_done) call mark_names(is_done)
     is_changed = .true.
     left = most_moved
@@ -53,6 +52,40 @@ contains
     end do
     if (is_done) call close_gaps(folder)
   end subroutine clean
+
+  subroutine take_memory()
+    if (allocated(folder)) return
+    allocate (folder(value_limit), is_listed(value_limit), alive(region_count), has_pack(region_count), is_going(region_count))
+  end subroutine take_memory
+
+  ! After recover_store the store takes changes again. The search has found old packs too. If all that the names lead to is there,
+  ! packs without any of it go. If something is missing, all stay
+  subroutine restart(time, is_done)
+    integer(int64), intent(in) :: time
+    logical, intent(out) :: is_done
+    logical :: is_whole
+    integer :: i
+    call take_memory()
+    call start_cleaning()
+    call mark_names(is_whole)
+    if (is_whole) then
+      do i = 1, pack_count
+        folder(i) = 0                  ! here: values alive in this pack
+      end do
+      do i = 1, value_count
+        if (v(i)%pack > 0 .and. v(i)%is_alive) folder(v(i)%pack) = folder(v(i)%pack) + 1
+      end do
+      do i = 1, value_count
+        if (v(i)%pack <= 0) cycle
+        if (folder(v(i)%pack) == 0) call drop_value(i)
+      end do
+      do i = 1, pack_count
+        if (p(i)%address > 0 .and. folder(i) == 0) call drop_pack(i)
+      end do
+    end if
+    call go_on_after_recovery(time, is_done)
+    if (is_done) call close_gaps(folder)
+  end subroutine restart
 
   function new_number(n) result(r)     ! of a value that was kept, right after cleaning. Numbers of dropped ones are used again
     integer, intent(in) :: n
