@@ -11,14 +11,14 @@ module store
   use packs, only: p, pack_count, open_packs, close_pack_gaps, forget_packs, add_pack, set_domain_key, read_envelope, read_header
   use values, only: v, value_count, open_values, forget_values, value_hash, put_value, put_record, kind_pieces, close_value_gaps, &
                     write_pack, write_envelope, content, first_pending, make_index, add_index, add_pack_values, trouble, &
-                    trouble_disk, trouble_full, trouble_damage
+                    trouble_disk, trouble_full, trouble_damage, hash_pack, content_length, pack_room
   use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, removed, inline, key_limit, rest_limit, entry_size, &
                   put_map_entry
   use key_pages, only: write_keys, open_keys
   implicit none
   private
   public :: make_store, open_store, set_name, remove_name, find_name, name_count, name_at, commit, sum_up, renew, close_gaps
-  public :: change_number, index_entries
+  public :: change_number, index_entries, recover_store, go_on_after_recovery
   public :: names_value, names_map, names_folder, name_limit
 
   integer, parameter :: names_value = 1, names_map = 2, names_folder = 3             ! what a name leads to
@@ -53,6 +53,12 @@ module store
   integer :: index_count(2) = [0, 0]   ! of the start record at each place
   integer(int64) :: index_address(192) ! 96 for each place
   character(len=1) :: index_hash(6144)
+  integer, parameter :: recent = 65536
+  integer(int64) :: recent_number(recent), recent_address(recent)          ! of the changes that recovery finds
+  integer(int64) :: best_start = 0     ! number of the newest start record that recovery finds, and its map of names
+  character(len=1) :: best_root(32)
+  integer, parameter :: part_size = 1048576
+  character(len=1), allocatable :: part(:)
   integer(int64) :: start_log(2) = [0, 0]                        ! region of the log
   character(len=1) :: page(unit)
 
@@ -349,6 +355,8 @@ contains
       call copy_part(index_hash, index_slot(new, i)*32 - 31, page, 49 + 40*i, 32)
       call put_number(page, 81 + 40*i, index_address(index_slot(new, i)))
     end do
+    place = -1                         ! a copy among the packs, which only recovery looks for
+    call write_envelope(kind_start, page, 88 + 40*index_count(new), place, hash, check)
     place = (new - 1)*region_size
     call write_envelope(kind_start, page, 88 + 40*index_count(new), place, hash, check)
     if (trouble == 0) call flush_disk(is_done)
@@ -523,6 +531,171 @@ contains
     first_unlogged = value_count + 1
     logged_packs = pack_count
   end subroutine open_store
+
+  ! Opens a store whose start records, index files or log are damaged. Every place of the disk is looked at. Packs tell their values
+  ! themselves, and of each name the latest change counts. Writes nothing
+  subroutine recover_store(kind, secret, length, is_right, is_done)
+    integer, intent(in) :: kind, length
+    character(len=1), intent(in) :: secret(:)
+    logical, intent(out) :: is_right, is_done        ! is_done is false if there is no name
+    character(len=1) :: key(32)
+    integer(int64) :: at
+    integer :: place, i
+    call take_memory()
+    is_done = .false.
+    call open_keys(kind, secret, length, key, is_right)
+    if (.not. is_right) return
+    call set_domain_key(key)
+    call take_all_regions()
+    name_count = 0
+    change_number = 0
+    best_start = 0
+    if (.not. allocated(part)) allocate (part(part_size))
+    do i = 1, recent
+      recent_number(i) = 0
+    end do
+    do i = 1, region_count
+      call look_at_region((i - 1)*region_size)
+    end do
+    if (best_start > 0) call read_names(best_root, is_done)      ! names that have not changed for long stand only there
+    change_number = max(change_number, best_start)
+    do i = 0, recent - 1               ! the latest first. What does not fit in memory any more stands in packs
+      at = change_number - i
+      if (at < 1) exit
+      place = int(mod(at, int(recent, int64))) + 1
+      if (recent_number(place) == at) call take_old_change(recent_address(place))
+    end do
+    is_done = name_count > 0
+  end subroutine recover_store
+
+  subroutine look_at_region(start)
+    integer(int64), intent(in) :: start
+    integer(int64) :: at, first
+    integer :: kind, length, i
+    logical :: is_there
+    at = start
+    first = -part_size
+    do while (at < start + region_size)
+      if (at >= first + part_size) then
+        first = at/part_size*part_size
+        call read_disk(first, part, is_there)
+        if (.not. is_there) call clear_part(part, 1, part_size)
+      end if
+      i = int(at - first)
+      kind = 0
+      if (part(i + 1) == 'f' .and. part(i + 7) == '1') kind = int(iand(number_at(part, i + 9), 7_int64))
+      length = 0
+      if (kind == kind_pack) call take_found_pack(at, length)
+      if (kind == kind_change) call take_found_change(at, length)
+      if (kind == kind_start) call take_found_start(at, length)
+      at = at + max(unit, length)
+    end do
+  end subroutine look_at_region
+
+  subroutine take_found_pack(at, length)             ! length stays 0 if there is none
+    integer(int64), intent(in) :: at
+    integer, intent(inout) :: length
+    type(envelope) :: e
+    character(len=1) :: hash(32)
+    integer :: n
+    logical :: is_there
+    call read_header(at, kind_pack, e, is_there)
+    if (.not. is_there) return
+    length = stored_size(e%size)
+    call hash_pack(at, e%size, hash, is_there)
+    n = 0
+    if (is_there) call add_pack(at, e%size, hash, n)
+    if (n > 0) call add_pack_values(n, is_there)
+  end subroutine take_found_pack
+
+  subroutine take_found_change(at, length)
+    integer(int64), intent(in) :: at
+    integer, intent(inout) :: length
+    type(envelope) :: e
+    integer(int64) :: number
+    integer :: place
+    logical :: is_there
+    call read_envelope(at, kind_change, e, change, is_there)
+    if (is_there) is_there = e%size >= 64
+    if (.not. is_there) return
+    length = stored_size(e%size)
+    number = number_at(change, 1)
+    change_number = max(change_number, number)
+    place = int(mod(number, int(recent, int64))) + 1
+    if (number <= recent_number(place)) return
+    recent_number(place) = number
+    recent_address(place) = at
+  end subroutine take_found_change
+
+  subroutine take_found_start(at, length)
+    integer(int64), intent(in) :: at
+    integer, intent(inout) :: length
+    type(envelope) :: e
+    logical :: is_there
+    call read_envelope(at, kind_start, e, page, is_there)
+    if (is_there) is_there = e%size >= 88
+    if (.not. is_there) return
+    length = stored_size(e%size)
+    if (number_at(page, 1) <= best_start) return
+    best_start = number_at(page, 1)
+    call copy_part(page, 41, best_root, 1, 32)
+  end subroutine take_found_start
+
+  function count_of(text) result(r)    ! number of the change that a name has, also a removed one. -1: it was never there
+    character(len=1), intent(in) :: text(:)
+    integer(int64) :: r
+    integer :: n
+    r = -1
+    n = place_for(text)
+    if (n > name_count) return
+    if (name(n)%length /= size(text)) return
+    if (are_equal(text, name(n)%text(1:size(text)))) r = name(n)%count
+  end function count_of
+
+  subroutine take_old_change(address)
+    integer(int64), intent(in) :: address
+    type(envelope) :: e
+    integer :: i, at, length, kind, n
+    logical :: is_there
+    call read_envelope(address, kind_change, e, change, is_there)
+    if (.not. is_there) return
+    at = 64
+    do i = 1, int(number_at(change, 57))
+      if (at + 16 > e%size) return
+      kind = int(number_at(change, at + 1))
+      length = int(number_at(change, at + 9))
+      at = at + 16
+      if (length < 0 .or. at + length > e%size) return
+      if (kind == item_value .or. kind == item_list) then
+        if (content_length + length + 8 <= pack_room) call put_logged(kind, at, length, n)
+      end if
+      if (kind == item_name) then
+        is_there = count_of(change(at + 17:at + 16 + int(iand(number_at(change, at + 1), 65535_int64)))) >= number_at(change, 1)
+        if (.not. is_there) call take_name(at, number_at(change, 1), is_there)
+      end if
+      at = at + (length + 7)/8*8
+    end do
+  end subroutine take_old_change
+
+  subroutine go_on_after_recovery(time, is_done)     ! writes new index files, start records and a new log. No pack is touched
+    integer(int64), intent(in) :: time
+    logical, intent(out) :: is_done
+    integer :: i
+    call clear_part(last_check, 1, 32)
+    index_count(1) = 0
+    index_count(2) = 0
+    call clear_marks()
+    do i = 1, pack_count
+      if (p(i)%address > 0) call mark_region(p(i)%address)
+    end do
+    call take_region(log_at)
+    is_done = log_at > 0
+    if (.not. is_done) return
+    start_log(1) = log_at
+    start_log(2) = log_at
+    start_place = 0
+    call renew(time, is_done)
+  end subroutine go_on_after_recovery
 
   subroutine read_start(place, count)  ! into page. count is -1 if it is not valid
     integer, intent(in) :: place

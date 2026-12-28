@@ -3,7 +3,7 @@
 module values
   use, intrinsic :: iso_fortran_env, only: int64
   use hashes, only: hash_state, start_hash, add_to_hash
-  use store_disk, only: write_disk, random_bytes
+  use store_disk, only: read_disk, write_disk, random_bytes
   use byte_numbers, only: number_at, put_number, get_hash, finish_hash, copy_part, clear_part
   use envelopes, only: envelope, seal_envelope, stored_size, kind_pack, kind_index
   use regions, only: take_place
@@ -12,8 +12,9 @@ module values
   private
   public :: keep_value, move_value, drop_value
   public :: open_values, find_value, value_hash, value_size, read_value, put_value, put_record, start_value, add_to_value, end_value
+  public :: hash_pack, content_length
   public :: write_pack, write_envelope, trouble, trouble_disk, trouble_full, trouble_damage, pack_room
-  public :: content, content_length, first_pending, value_count, value_limit, forget_values, close_value_gaps
+  public :: content, first_pending, value_count, value_limit, forget_values, close_value_gaps
   public :: add_index, make_index, add_pack_values, v, kind_bytes, kind_pieces, value_record
 
   integer, parameter :: kind_bytes = 1, kind_pieces = 2
@@ -548,6 +549,15 @@ contains
     call write_disk(address, stored(1:stored_size(length)), is_done)
     if (.not. is_done) trouble = trouble_disk
   end subroutine write_envelope
+
+  subroutine hash_pack(address, length, hash, is_done)           ! for an index file, if nothing else tells it
+    integer(int64), intent(in) :: address
+    integer, intent(in) :: length
+    character(len=1), intent(inout) :: hash(:)
+    logical, intent(out) :: is_done
+    call read_disk(address, stored(1:stored_size(length)), is_done)
+    if (is_done) call get_hash(stored(1:stored_size(length)), hash)
+  end subroutine hash_pack
 
   subroutine add_pack_values(n, is_done)             ! by the table at the end of the pack
     integer, intent(in) :: n
