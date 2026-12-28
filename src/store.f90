@@ -18,14 +18,15 @@ module store
   implicit none
   private
   public :: make_store, open_store, set_name, remove_name, find_name, name_count, name_at, commit, sum_up, renew, close_gaps
-  public :: change_number
+  public :: change_number, index_entries
   public :: names_value, names_map, names_folder, name_limit
 
   integer, parameter :: names_value = 1, names_map = 2, names_folder = 3             ! what a name leads to
   integer, parameter :: item_value = 1, item_pack = 2, item_name = 4, item_goes_on = 5, item_list = 6
   integer, parameter :: name_limit = 1000, name_length = 100
   integer, parameter :: change_room = 1048576, inline_room = 524288                  ! more goes into packs
-  integer, parameter :: index_limit = 96, index_entries = 150000
+  integer, parameter :: index_limit = 96
+  integer :: index_entries = 150000                  ! values in one index file. Tests take fewer
   integer(int64), parameter :: log_part = 33554432_int64         ! a start record follows when the log has so many bytes
 
   type :: name_entry
@@ -374,6 +375,7 @@ contains
     if (index_count(place) == index_limit) trouble = trouble_full
     if (trouble /= 0) return
     call make_index(first, last, length)
+    if (length == 0) return
     address = -1
     call write_envelope(kind_index, content(1:length), length, address, hash, check)
     index_count(place) = index_count(place) + 1

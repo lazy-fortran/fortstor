@@ -594,7 +594,7 @@ contains
   end subroutine take_entry
 
   subroutine make_index(first, last, length)         ! of these values, which are in packs, in content(1:length)
-    integer, intent(in) :: first, last
+    integer, intent(in) :: first, last               ! length is 0 if all of them were dropped
     integer, intent(out) :: length
     integer :: i, least, most, count
     least = pack_count
@@ -607,6 +607,8 @@ contains
       most = max(most, v(i)%pack)
       order(count) = i
     end do
+    length = 0
+    if (count == 0) return
     call sort_values(count)
     call put_number(content, 1, int(most - least + 1, int64))
     call put_number(content, 9, int(count, int64))
