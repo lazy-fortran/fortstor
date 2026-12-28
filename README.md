@@ -21,6 +21,14 @@ It is written in [F1](https://github.com/lazy-fortran/ffc/blob/main/docs/f1.md) 
 make -j -O test     # needs gfortran, git, python3 with cryptography. Downloads FortOS at a fixed commit for F1
 ```
 
+`make rescue` builds `build/rescue` for Linux. It copies the files of a stick or an image of one to a new folder, with the password or the recovery key and without
+changing the disk. It also does so when start records and index files are lost.
+
+```sh
+build/rescue /dev/sdX              # the states of the files that are there
+build/rescue /dev/sdX FOLDER       # copies the present one, or the one named behind FOLDER
+```
+
 The tests cut the power at random moments, also with a disk that writes in another order, and compare with the state that has to be there.
 
 | Next | |
