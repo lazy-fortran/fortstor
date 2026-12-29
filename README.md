@@ -1,9 +1,9 @@
-# fortstore
+# fortstor
 
 A store for Fortran programs: values found by their hash, sorted maps of them, and names that change together or not at all. It works embedded in a program, without a server.
 [FortOS](https://github.com/lazy-fortran/fortos) keeps the files of its Linux programs in it, [fx](https://github.com/lazy-fortran/fx) and [dat](https://github.com/lazy-fortran/dat) will keep their data there.
 
-By the [architecture](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md) it moves with its history into dat as the folder `store` and stays usable by itself. New work starts there afterwards.
+[Storage](https://github.com/lazy-fortran/.github/blob/main/STORAGE.md) says what belongs here and what to its users, and compares related projects. Until December 2026 the library was called fortstore, and its format still carries this name.
 
 State: the library works on a bare disk, always encrypted. Its bytes are defined in [FORMAT.md](FORMAT.md) and read by an independent program in Python.
 
@@ -36,6 +36,7 @@ The tests cut the power at random moments, also with a disk that writes in anoth
 
 | Next | |
 |---|---|
-| 1 | a store in files, for fx |
-| 2 | compression |
-| 3 | several places |
+| 1 | reading and writing of folders and their history, today in the Linux layer of FortOS |
+| 2 | a store in an ordinary folder on Linux, more than one store in a program, more than 1,000 names |
+| 3 | compression, cutting of large files in machine language, since it limits saving to about 120 MB/s |
+| 4 | several places |
