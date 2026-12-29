@@ -10,6 +10,7 @@ State: the library works on a bare disk, always encrypted. Its bytes are defined
 | Module in `src` | |
 |---|---|
 | `store.f90` | names, changes, start records: `make_store`, `open_store`, `set_name`, `commit`, `sum_up` |
+| `folders.f90`, `states.f90` | folders of files as maps, entries found and changed by their path, the history of each hour and day |
 | `cleaning.f90` | gives back the place of what nothing leads to any more |
 | `maps.f90`, `values.f90` | sorted maps and values, each found by its hash |
 | `packs.f90`, `regions.f90` | where they stand on the disk, and the blocks read last |
