@@ -1,4 +1,12 @@
 # Tests the library, translated by gfortran with all checks and by F1. F1, the assembler and the hashes come from FortOS at a fixed commit.
+
+# gfortran takes a module file of this folder before those of -J, also an old one
+STRAY := $(wildcard *.mod *.smod)
+ifneq ($(STRAY),)
+$(info removed module files of other builds: $(STRAY))
+$(shell rm -f $(STRAY))
+endif
+
 FORTOS_COMMIT := aeebd4d9332d7ff9e2be20a38ee1d906702ffe8b
 FORTOS := build/fortos-$(FORTOS_COMMIT)
 CHAIN := $(FORTOS)/build/x86_64
