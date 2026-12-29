@@ -25,7 +25,7 @@ State: draft. [`test/format.py`](test/format.py) writes and reads this format an
 ## Files
 
 ```text
-format                      text: "fortstore 1" and a line feed
+format                      text: "fortstor 1" and a line feed
 lock                        empty, locked by whoever adds a change
 domains/ID/start.0, start.1 the two start records
 domains/ID/log/NUMBER       changes, the file is named by its first one, 20 decimal digits
@@ -44,7 +44,7 @@ so that writing one envelope never touches another. A disk may still write only 
 
 | Bytes | Header |
 |---|---|
-| 0-7 | `fstore1` and a line feed |
+| 0-7 | `fstor 1` and a line feed |
 | 8-15 | kind: 1 pack, 2 index, 3 change, 4 start |
 | 16-23 | suite |
 | 24-31 | size of the content `N` |
@@ -68,7 +68,7 @@ So all blocks start at a multiple of 64 KiB, and an envelope of 1024 blocks has 
 | 1 | as it is | first 16 bytes of the SHA-256 of header, number of the block, content |
 | 2 | AES-256-GCM, nonce: number of the block in 8 bytes, then 4 bytes 0. The header is authenticated with it | that of GCM |
 
-Key and key check are the 64 bytes of HKDF-SHA-256 ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869)) with the key of the domain as input, the salt, and the text `fortstore 1` as info.
+Key and key check are the 64 bytes of HKDF-SHA-256 ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869)) with the key of the domain as input, the salt, and the text `fortstor 1` as info.
 Suite 1 takes 32 zero bytes as the key of the domain.
 
 - **No nonce repeats**, because every envelope has its own salt and so its own key. An interrupted envelope is never continued but written again with a new salt.

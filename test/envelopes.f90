@@ -23,7 +23,7 @@ program test_envelopes
     call compare(sizes(n))
   end do
   call end_hash(h, digits)
-  call check(digits == '0aa74dc38c4d667cb60e1ebda9aebab204ba82ab51d3404506af840e2d45be63', 'bytes of the envelopes')
+  call check(digits == '0230008f6f89a7a81c12b68468da5ebf66022158fae958bd21a0bcd086b68c63', 'bytes of the envelopes')
   call note('envelopes are right')
 
 contains

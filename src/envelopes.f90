@@ -49,19 +49,19 @@ contains
     type(envelope), intent(inout) :: e
     character(len=1), intent(in) :: domain_key(:)
     character(len=1), intent(inout) :: check(:)
-    character(len=11), parameter :: info = 'fortstore 1'
-    character(len=1) :: secret(32), key(32), message(44)
+    character(len=10), parameter :: info = 'fortstor 1'
+    character(len=1) :: secret(32), key(32), message(43)
     integer :: i
     call authenticate(e%header(33:64), domain_key, secret)
-    do i = 1, 11
+    do i = 1, len(info)
       message(32 + i) = info(i:i)
     end do
-    message(44) = achar(1)
-    call authenticate(secret, message(33:44), key)
+    message(43) = achar(1)
+    call authenticate(secret, message(33:43), key)
     do i = 1, 32
       message(i) = key(i)
     end do
-    message(44) = achar(2)
+    message(43) = achar(2)
     call authenticate(secret, message, check)
     call start_gcm(e%k, key)
   end subroutine take_keys
@@ -114,7 +114,7 @@ contains
     character(len=1), intent(in) :: domain_key(:), salt(:), content(:)
     integer, intent(in) :: kind, length
     character(len=1), intent(inout) :: stored(:)
-    character(len=8), parameter :: mark = 'fstore1 '
+    character(len=8), parameter :: mark = 'fstor 1 '
     character(len=1) :: nonce(12), check(32)
     integer :: i, b, first, now, at
     at = 0
