@@ -12,7 +12,7 @@ FORTOS := build/fortos-$(FORTOS_COMMIT)
 CHAIN := $(FORTOS)/build/x86_64
 B := build/test
 .DELETE_ON_ERROR:
-TESTS := gcm envelopes argon2 store
+TESTS := gcm envelopes argon2 store folders
 # Two of the random numbers that found an error: a removed name came back after a recovery, a full disk with little in it stayed full
 KNOWN_SEEDS := 123212011499 28110936777308999
 SEEDS ?= 50
@@ -37,8 +37,9 @@ MACHINE := $(FORTOS)/linux/linux_machine.a2 $(FORTOS)/network/network_machine.a2
 ENVELOPES := src/byte_numbers.f90 $(GCM) src/envelopes.f90
 $(B)/argon2.f90: $(FROM_FORTOS) src/byte_numbers.f90 src/processor_ffi.f90 src/argon2.f90 test/checks.f90 test/argon2.f90
 $(B)/envelopes.f90: $(FROM_FORTOS) $(ENVELOPES) test/checks.f90 test/envelopes.f90
-LIBRARY := $(addprefix src/,regions.f90 packs.f90 values.f90 maps.f90 argon2.f90 key_pages.f90 store.f90 cleaning.f90)
+LIBRARY := $(addprefix src/,regions.f90 packs.f90 values.f90 maps.f90 argon2.f90 key_pages.f90 store.f90 cleaning.f90 folders.f90 states.f90)
 $(B)/store.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/store.f90
+$(B)/folders.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/folders.f90
 $(B)/image.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/image.f90
 $(B)/%.f90:
 	@mkdir -p $(B)

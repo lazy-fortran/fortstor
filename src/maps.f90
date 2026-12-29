@@ -3,7 +3,7 @@
 module maps
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, put_number, get_hash, copy_part
-  use values, only: v, put_value, find_value, value_size, read_value, trouble
+  use values, only: put_value, find_value, value_size, read_value, mark_value, trouble
   implicit none
   private
   public :: start_map, add_to_map, end_map, open_map, next_in_map, removed, inline, hashed, key_limit, rest_limit, &
@@ -145,7 +145,7 @@ contains
     n = find_value(hash)
     if (n == 0) is_done = .false.
     if (.not. is_done) return
-    v(n)%is_alive = .true.             ! for cleaning.f90
+    call mark_value(n)                 ! for cleaning.f90
     count = value_size(n)
     is_done = count >= 16 .and. count <= node_room
     if (.not. is_done) return

@@ -11,7 +11,7 @@ module cleaning
   use store, only: name_count, name_at, sum_up, renew, close_gaps, go_on_after_recovery, names_value, names_map, names_folder
   implicit none
   private
-  public :: start_cleaning, clean, new_number, restart
+  public :: start_cleaning, clean, new_number, clean_with, restart
 
   integer, parameter :: format_bits = 61440, folder_bits = 16384           ! of the mode of a file: S_IFMT and S_IFDIR of inode(7)
   integer, parameter :: kept_regions = 1             ! stays free while values move, for index files
@@ -52,6 +52,24 @@ contains
     end do
     if (is_done) call close_gaps(folder)
   end subroutine clean
+
+  subroutine clean_with(numbers, count, time, is_done)           ! keeps also these values. Afterwards their new numbers stand there
+    integer, intent(inout) :: numbers(:)
+    integer, intent(in) :: count
+    integer(int64), intent(in) :: time
+    logical, intent(out) :: is_done
+    logical :: is_kept
+    integer :: i
+    call start_cleaning()
+    do i = 1, count
+      call keep_value(numbers(i), is_kept)
+    end do
+    call clean(time, is_done)
+    if (.not. is_done) return
+    do i = 1, count
+      numbers(i) = new_number(numbers(i))
+    end do
+  end subroutine clean_with
 
   subroutine take_memory()
     if (allocated(folder)) return

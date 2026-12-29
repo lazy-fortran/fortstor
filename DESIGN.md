@@ -52,21 +52,19 @@ offers a lock, so that one writer at a time changes names. It knows neither keys
 | Layer | State |
 |---|---|
 | packs, contents, maps, names, log, cleaning | work |
-| folders, snapshots | work, but stand in the Linux layer of FortOS. They move here first |
+| folders, snapshots | work: entries by their path, history of each hour and day |
 | bare disk | works in FortOS. On Linux only the tool `rescue` reads it |
 | folder, more than one device or vault, S3 | planned |
 
 ## Folders and snapshots
 
-Three programs need folders: the Linux layer, the prompt of FortOS and dat. Today the Linux layer and `rescue` each read them by themselves.
+Three programs need folders: the Linux layer, the prompt of FortOS and dat.
 
-| Moves to fortstor | Stays in the Linux layer |
+| In fortstor | Stays in the Linux layer |
 |---|---|
 | reading and writing the entries of a folder: kind, rights, time, size, content | inodes, open files, pages in memory |
 | finding a path from the main folder | when to save, and how much at a time |
 | keeping the last state of each hour and day, going back, dropping the older half on a full disk | the moment a program waits for `fsync` |
-
-The bytes on the disk stay the same, so existing sticks go on working.
 
 ## Rules of a vault
 
@@ -102,7 +100,7 @@ Each point has a proposal. It is settled before the step that needs it, and chan
 
 | Step | Result | Done when |
 |---|---|---|
-| 1 | folders and snapshots in fortstor | the tests of FortOS pass unchanged, and an existing stick opens |
+| 1 | folders and snapshots in fortstor | done |
 | 2 | FortOS asks for the password at the start and reaches files without Linux | files are listed, read and written at its prompt |
 | 3 | store in a folder on Linux, as the cache of fortcache and fo | a build is not slower than with the store of [fx](https://github.com/lazy-fortran/fx), which is then deleted |
 | 4 | cache shared by several machines | a result of one is used on another, and each works alone |

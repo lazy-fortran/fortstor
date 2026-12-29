@@ -5,11 +5,11 @@ program rescue
   use, intrinsic :: iso_fortran_env, only: int64, error_unit
   use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
   use store_disk, only: open_disk
-  use byte_numbers, only: number_at
   use key_pages, only: by_password, by_recovery
   use store, only: open_store, recover_store, name_count, name_at, names_folder
   use values, only: find_value, value_size, read_value
-  use maps, only: open_map, next_in_map, inline, hashed, key_limit, rest_limit
+  use maps, only: open_map, next_in_map, key_limit, rest_limit
+  use folders, only: entry, read_entry, is_folder, is_file, is_link, format_bits
   implicit none
   interface
     function make_folder(path, mode) bind(c, name='mkdir') result(r)
@@ -31,7 +31,7 @@ program rescue
     end function set_mode
   end interface
 
-  integer, parameter :: part = 1048576, is_folder = 16384, is_file = 32768, is_link = 40960, format_bits = 61440
+  integer, parameter :: part = 1048576
   type :: folder
     character(len=:), allocatable :: path
     character(len=1) :: hash(32)
@@ -156,21 +156,22 @@ contains
     character(len=1), intent(in) :: hash(32)
     character(len=1) :: key(key_limit), rest(rest_limit)
     character(len=:), allocatable :: name
-    integer :: length, kind, rest_length, mode
+    type(entry) :: e
+    integer :: length, kind, rest_length
     logical :: is_done
     call open_map(hash, is_done)
     do while (is_done)
       call next_in_map(key, length, kind, rest, rest_length, is_done)
       if (.not. is_done .or. kind == -1) exit
-      if ((kind /= inline .and. kind /= hashed) .or. rest_length < 24) cycle
+      call read_entry(kind, rest, rest_length, e)
+      if (.not. e%is_there) cycle
       name = joined(key(1:length))
       if (name == '.' .or. name == '..' .or. index(name, '/') > 0) cycle
-      mode = int(number_at(rest, 1))
-      select case (iand(mode, format_bits))
+      select case (iand(e%mode, format_bits))
       case (is_folder)
-        call add_folder(path//'/'//name, rest(25:56), iand(mode, 4095))
+        call add_folder(path//'/'//name, e%hash, iand(e%mode, 4095))
       case (is_file, is_link)
-        call copy_file(path//'/'//name, mode, kind, rest(1:rest_length))
+        call copy_file(path//'/'//name, e)
       end select
     end do
     if (.not. is_done) call note_damage(path)
@@ -193,40 +194,39 @@ contains
     waiting(count) = folder(path, hash, mode)
   end subroutine add_folder
 
-  subroutine copy_file(path, mode, kind, rest)
+  subroutine copy_file(path, e)
     character(len=*), intent(in) :: path
-    integer, intent(in) :: mode, kind
-    character(len=1), intent(in) :: rest(:)
+    type(entry), intent(in) :: e
     character(len=1), allocatable, save :: b(:)
     integer(int64) :: at, length
     integer :: n, now, file, status
     logical :: is_done
     if (.not. allocated(b)) allocate (b(part))
-    length = number_at(rest, 17)
+    length = e%length
     n = 0
-    if (kind == hashed) n = find_value(rest(25:56))
-    is_done = kind == inline .or. n > 0
-    if (kind == inline) b(1:int(length)) = rest(25:24 + int(length))
-    if (iand(mode, format_bits) == is_link) then
-      if (is_done .and. kind == hashed) call read_value(n, 0_int64, b(1:int(length)), is_done)
+    if (.not. e%is_small) n = find_value(e%hash)
+    is_done = e%is_small .or. n > 0
+    if (e%is_small) b(1:int(length)) = e%small(1:int(length))
+    if (iand(e%mode, format_bits) == is_link) then
+      if (is_done .and. .not. e%is_small) call read_value(n, 0_int64, b(1:int(length)), is_done)
       if (is_done) is_done = make_link(joined(b(1:int(length)))//c_null_char, path//c_null_char) == 0
       if (.not. is_done) call note_damage(path)
       return
     end if
     open (newunit=file, file=path, access='stream', form='unformatted', status='new', action='write', iostat=status)
     is_done = is_done .and. status == 0
-    if (is_done .and. kind == hashed) is_done = value_size(n) == length
+    if (is_done .and. .not. e%is_small) is_done = value_size(n) == length
     at = 0
     do while (is_done .and. at < length)
       now = int(min(length - at, int(part, int64)))
-      if (kind == hashed) call read_value(n, at, b(1:now), is_done)
+      if (.not. e%is_small) call read_value(n, at, b(1:now), is_done)
       if (.not. is_done) exit
       write (file, iostat=status) b(1:now)
       is_done = status == 0
       at = at + now
     end do
     if (status == 0) close (file, iostat=status)
-    if (set_mode(path//c_null_char, int(iand(mode, 4095), c_int)) /= 0) is_done = .false.
+    if (set_mode(path//c_null_char, int(iand(e%mode, 4095), c_int)) /= 0) is_done = .false.
     files = files + 1
     if (.not. is_done .or. status /= 0) call note_damage(path)
   end subroutine copy_file

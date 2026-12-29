@@ -10,7 +10,7 @@ module values
   use packs, only: p, pack_count, add_pack, read_part, domain_key, read_envelope
   implicit none
   private
-  public :: keep_value, move_value, drop_value
+  public :: keep_value, mark_value, move_value, drop_value
   public :: open_values, find_value, value_hash, value_size, read_value, put_value, put_record, start_value, add_to_value, end_value
   public :: hash_pack, content_length
   public :: write_pack, write_envelope, trouble, trouble_disk, trouble_full, trouble_damage, pack_room
@@ -363,6 +363,11 @@ contains
   end subroutine end_value
 
   ! ------ Cleaning
+
+  subroutine mark_value(n)             ! something leads to it, without its pieces
+    integer, intent(in) :: n
+    v(n)%is_alive = .true.
+  end subroutine mark_value
 
   subroutine keep_value(n, is_done)
     integer, intent(in) :: n
