@@ -18,7 +18,7 @@ module cleaning
   use recovery, only: go_on_after_recovery
   implicit none
   private
-  public :: clean, restart
+  public :: begin_cleaning, keep_value, end_round, give_up_cleaning, restart
 
   integer, parameter :: format_bits = 61440, folder_bits = 16384           ! of the mode of a file: S_IFMT and S_IFDIR of inode(7)
   integer, parameter :: kept_regions = 3             ! stay free while values move, for index files
@@ -29,32 +29,49 @@ module cleaning
   integer(int64), allocatable :: alive(:)            ! bytes in each region
   logical, allocatable :: is_filled(:), is_going(:)
   type(map_reader) :: reader
+  integer(int64) :: time_of_cleaning, left           ! so much may still move
+  logical :: has_moved                               ! something in this cleaning
 
 contains
 
-  subroutine clean(kept, count, time, is_done)       ! kept: hashes of values that are in use without a name
-    character(len=1), intent(in) :: kept(:)
-    integer, intent(in) :: count
+  ! A cleaning goes in rounds. The host has values in use without a name, perhaps too many hashes for its memory: after begin_cleaning
+  ! it tells them in every round with keep_value, and end_round does the rest, until it is over
+  subroutine begin_cleaning(time, is_done)
     integer(int64), intent(in) :: time
     logical, intent(out) :: is_done
-    logical :: is_changed
-    integer(int64) :: left
     call sum_up(time, is_done)
     call take_memory()
-    if (is_done) call mark_all_values(kept, count, is_done)
-    is_changed = .true.
+    time_of_cleaning = time
     left = most_moved
-    do while (is_done)
-      call choose_regions(left, is_changed)
-      if (.not. is_changed) exit
-      call empty_regions(is_done)
-      if (.not. is_done) exit
-      call mark_all_values(kept, count, is_done)     ! again. If something is missing now, the disk keeps the state before
-      if (.not. is_done .and. trouble == 0) trouble = trouble_damage
-      if (is_done) call renew(time, is_done)
-    end do
+    has_moved = .false.
+    if (is_done) call start_marks()
+  end subroutine begin_cleaning
+
+  subroutine keep_value(hash)          ! if it is there
+    character(len=1), intent(in) :: hash(:)
+    logical :: is_there
+    call mark_value(hash, is_there)
+  end subroutine keep_value
+
+  subroutine end_round(is_over, is_done)
+    logical, intent(out) :: is_over, is_done
+    logical :: is_any
+    call mark_names(is_done)           ! after a move once more. If something is missing now, the disk keeps the state before
+    if (has_moved .and. .not. is_done .and. trouble == 0) trouble = trouble_damage
+    if (has_moved .and. is_done) call renew(time_of_cleaning, is_done)
+    is_any = .false.
+    if (is_done) call choose_regions(left, is_any)
+    if (is_any) call empty_regions(is_done)
+    has_moved = has_moved .or. is_any
+    is_over = .not. is_any .or. .not. is_done
+    if (is_over) call end_marks()
+    if (.not. is_over) call start_marks()
+  end subroutine end_round
+
+  subroutine give_up_cleaning()        ! the disk keeps the state before. After a move the store takes no changes until it is opened again
+    if (has_moved .and. trouble == 0) trouble = trouble_damage
     call end_marks()
-  end subroutine clean
+  end subroutine give_up_cleaning
 
   subroutine take_memory()
     if (allocated(folder)) return
@@ -67,12 +84,10 @@ contains
     integer(int64), intent(in) :: time
     logical, intent(out) :: is_done
     logical :: is_whole
-    integer :: i, no_count
-    character(len=1) :: none(1)
+    integer :: i
     call take_memory()
-    no_count = 0
-    none(1) = ' '
-    call mark_all_values(none, no_count, is_whole)
+    call start_marks()
+    call mark_names(is_whole)
     is_done = .true.
     do i = 1, pack_count
       if (.not. is_whole .or. .not. is_done) exit
@@ -86,18 +101,12 @@ contains
 
   ! ------ Marking
 
-  subroutine mark_all_values(kept, count, is_done)   ! what the names lead to, and those that are kept if they are there
-    character(len=1), intent(in) :: kept(:)
-    integer, intent(in) :: count
+  subroutine mark_names(is_done)       ! what they lead to
     logical, intent(out) :: is_done
     character(len=1) :: text(100), hash(32)
     integer :: i, length, kind
     integer(int64) :: time
-    call start_marks()
     folders = 0
-    do i = 1, count
-      call mark_value(kept(32*i - 31:32*i), is_done)
-    end do
     is_done = trouble == 0
     do i = 1, name_count
       if (.not. is_done) return
@@ -112,7 +121,7 @@ contains
         call mark_map(hash, .true., is_done)
       end do
     end do
-  end subroutine mark_all_values
+  end subroutine mark_names
 
   subroutine mark_value(hash, is_done) ! and its pieces
     character(len=1), intent(in) :: hash(:)
