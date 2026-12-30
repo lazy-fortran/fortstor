@@ -1,4 +1,4 @@
-# Tests the library, translated by gfortran with all checks and by F1. F1, the assembler and the hashes come from FortOS at a fixed commit.
+# Tests the library, translated by gfortran with all checks and by F1. F1 comes from ffc at a fixed commit, which builds it from the seed.
 
 # gfortran takes a module file of this folder before those of -J, also an old one
 STRAY := $(wildcard *.mod *.smod)
@@ -7,9 +7,9 @@ $(info removed module files of other builds: $(STRAY))
 $(shell rm -f $(STRAY))
 endif
 
-FORTOS_COMMIT := 2e3e24f6a648faa754ca3032650c5716e00e2c0b
-FORTOS := build/fortos-$(FORTOS_COMMIT)
-CHAIN := $(FORTOS)/build/x86_64
+FFC_COMMIT := 51820642c0db3c24bcf5cec43c94ed5b758e1d25
+FFC := build/ffc-$(FFC_COMMIT)
+F1 := $(FFC)/build/compiler/f1
 B := build/test
 .DELETE_ON_ERROR:
 TESTS := gcm envelopes argon2 sorted_runs store open_store folders layers
@@ -19,31 +19,35 @@ SEEDS ?= 50
 .PHONY: rescue test test-seeds test-format test-image test-rescue test-file test-s3 test-layered test-layered-disk $(TESTS:%=test-%)
 test: $(TESTS:%=test-%) test-format test-image test-rescue test-file test-s3 test-layered test-layered-disk $(KNOWN_SEEDS:%=test-seed-%)
 
-$(FORTOS)/Makefile:
+$(FFC)/Makefile:
 	@mkdir -p $(@D)
 	git -C $(@D) init -q
-	git -C $(@D) fetch -q --depth 1 https://github.com/lazy-fortran/fortos $(FORTOS_COMMIT)
+	git -C $(@D) fetch -q --depth 1 https://github.com/lazy-fortran/ffc $(FFC_COMMIT)
 	git -C $(@D) -c advice.detachedHead=false checkout -q FETCH_HEAD
-$(CHAIN)/f1: | $(FORTOS)/Makefile
-	+$(MAKE) -C $(FORTOS) build/x86_64/f1
-FROM_FORTOS := $(addprefix $(FORTOS)/,kernel/machine_ffi.f90 kernel/hashes.f90)
-$(FROM_FORTOS): | $(FORTOS)/Makefile
+	touch $@
+# Where fortseed lies there, with the starter and the assembler A2
+build/ffc.mk: $(FFC)/Makefile Makefile
+	+$(MAKE) -C $(FFC) --no-print-directory -s build/compiler/f1 > /dev/null
+	echo "SEED := $$(echo $(FFC)/build/fortseed-*)" > $@
+include build/ffc.mk
+CHAIN := $(SEED)/build/x86_64
+# What a program with this library supplies: SHA-256 and copies of bytes
+SUPPLIED := test/machine.f90 test/hashes.f90
 # Behind the text of every program that F1 translates
-RUNTIME = $(wildcard $(FORTOS)/build/ffc-*/chain/f1_runtime.a2 $(FORTOS)/build/fortseed-*/runtime.a2)
+RUNTIME := $(FFC)/chain/f1_runtime.a2 $(SEED)/runtime.a2
 
 GCM := src/processor_ffi.f90 src/gcm.f90
-$(B)/gcm.f90: $(FROM_FORTOS) $(GCM) test/checks.f90 test/gcm.f90
-MACHINE := $(FORTOS)/linux/linux_machine.a2 $(FORTOS)/network/network_machine.a2
+$(B)/gcm.f90: $(SUPPLIED) $(GCM) test/checks.f90 test/gcm.f90
 ENVELOPES := src/byte_numbers.f90 $(GCM) src/envelopes.f90
-$(B)/argon2.f90: $(FROM_FORTOS) src/byte_numbers.f90 src/processor_ffi.f90 src/argon2.f90 test/checks.f90 test/argon2.f90
-$(B)/envelopes.f90: $(FROM_FORTOS) $(ENVELOPES) test/checks.f90 test/envelopes.f90
-$(B)/sorted_runs.f90: $(FROM_FORTOS) src/byte_numbers.f90 test/index_files_in_memory.f90 src/sorted_runs.f90 src/merges.f90 test/checks.f90 test/sorted_runs.f90
+$(B)/argon2.f90: $(SUPPLIED) src/byte_numbers.f90 src/processor_ffi.f90 src/argon2.f90 test/checks.f90 test/argon2.f90
+$(B)/envelopes.f90: $(SUPPLIED) $(ENVELOPES) test/checks.f90 test/envelopes.f90
+$(B)/sorted_runs.f90: $(SUPPLIED) src/byte_numbers.f90 test/index_files_in_memory.f90 src/sorted_runs.f90 src/merges.f90 test/checks.f90 test/sorted_runs.f90
 LIBRARY := $(addprefix src/,regions.f90 blocks.f90 writing.f90 packs.f90 frames.f90 index_files.f90 sorted_runs.f90 merges.f90 values.f90 marks.f90 nodes.f90 maps.f90 \
 	argon2.f90 key_pages.f90 names.f90 store.f90 layers.f90 recovery.f90 cleaning.f90 folders.f90 states.f90)
-$(B)/store.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/store.f90
-$(B)/folders.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/folders.f90
-$(B)/layers.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/layers.f90
-$(B)/image.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 fortos/no_compression.f90 $(LIBRARY) test/checks.f90 test/image.f90
+$(B)/store.f90: $(SUPPLIED) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/store.f90
+$(B)/folders.f90: $(SUPPLIED) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/folders.f90
+$(B)/layers.f90: $(SUPPLIED) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/layers.f90
+$(B)/image.f90: $(SUPPLIED) $(ENVELOPES) test/disk_in_memory.f90 fortos/no_compression.f90 $(LIBRARY) test/checks.f90 test/image.f90
 # The same store without encryption
 $(B)/open_store.f90: $(B)/store.f90
 	sed 's/is_open = .false./is_open = .true./' $< > $@
@@ -51,24 +55,24 @@ $(B)/open_store.f90: $(B)/store.f90
 $(B)/%.f90:
 	@mkdir -p $(B)
 	cat $^ > $@
-$(B)/%.a2: $(B)/%.f90 $(CHAIN)/f1
-	$(CHAIN)/starter $(CHAIN)/f1 < $< > $@
+$(B)/%.a2: $(B)/%.f90 $(F1)
+	$(CHAIN)/starter $(F1) < $< > $@
 
 # For Linux: copies the files of a damaged store to a folder
 rescue: build/rescue
-build/rescue: $(FROM_FORTOS) $(ENVELOPES) tools/file_disk.f90 fortos/no_compression.f90 $(LIBRARY) tools/rescue.f90 src/processor_none.f90 test/host.f90
+build/rescue: $(SUPPLIED) $(ENVELOPES) tools/file_disk.f90 fortos/no_compression.f90 $(LIBRARY) tools/rescue.f90 src/processor_none.f90 test/host.f90
 	@mkdir -p $@-files
-	gfortran -std=f2018 -Wall -Wextra -Werror -Wno-integer-division -Wno-unused-function -O2 -J $@-files -o $@ $^ $(FORTOS)/tests/host/hashing.f90 $(FORTOS)/tests/host/bytes.f90
+	gfortran -std=f2018 -Wall -Wextra -Werror -Wno-integer-division -Wno-unused-function -O2 -J $@-files -o $@ $^ $(SEED)/tests/bytes.f90
 
 # With the instructions of the processor, without them, and by gfortran
-$(B)/%-fast: $(B)/%.a2 src/processor_x86_64.a2
-	cat $< $(RUNTIME) $(MACHINE) src/processor_x86_64.a2 $(FORTOS)/kernel/hardware/x86_64/hashing.a2 | $(CHAIN)/starter $(CHAIN)/a2 > $@
-$(B)/%-plain: $(B)/%.a2 src/processor_none.a2
-	cat $< $(RUNTIME) $(MACHINE) src/processor_none.a2 $(FORTOS)/kernel/hardware/riscv64/hashing.a2 | $(CHAIN)/starter $(CHAIN)/a2 > $@
+$(B)/%-fast: $(B)/%.a2 src/processor_x86_64.a2 test/machine.a2 test/hashing_x86_64.a2
+	cat $< $(RUNTIME) test/machine.a2 src/processor_x86_64.a2 test/hashing_x86_64.a2 | $(CHAIN)/starter $(CHAIN)/a2 > $@
+$(B)/%-plain: $(B)/%.a2 src/processor_none.a2 test/machine.a2 test/hashing_none.a2
+	cat $< $(RUNTIME) test/machine.a2 src/processor_none.a2 test/hashing_none.a2 | $(CHAIN)/starter $(CHAIN)/a2 > $@
 $(B)/%-host: $(B)/%.f90 src/processor_none.f90 test/host.f90
 	@mkdir -p $@-files
 	gfortran -std=f2018 -Wall -Wextra -Werror -Wno-integer-division -O1 -g -fcheck=all -fsanitize=undefined -fno-sanitize-recover -J $@-files \
-		-o $@ $^ $(FORTOS)/tests/host/hashing.f90 $(FORTOS)/tests/host/bytes.f90
+		-o $@ $^ $(SEED)/tests/bytes.f90
 
 # One target for each way of translating, so that make -j runs them at the same time
 $(TESTS:%=test-%): test-%: run-%-fast run-%-plain run-%-host
@@ -108,10 +112,10 @@ LAYERED := $(addprefix src/system/,kept_blocks.f90 layer_table.f90 object_list.f
 $(B)/layered.f90: src/byte_numbers.f90 test/layered/local_device.f90 test/layered/objects.f90 $(LAYERED) test/layered/simulate.f90
 	@mkdir -p $(B)
 	cat $^ | sed '$(SMALL)' > $@
-$(B)/layered: $(FROM_FORTOS) $(B)/layered.f90 test/host.f90
+$(B)/layered: $(SUPPLIED) $(B)/layered.f90 test/host.f90
 	@mkdir -p $@-files
-	gfortran -std=f2018 -Wall -Wextra -Wno-integer-division -Wno-function-elimination -O2 -g -fcheck=all -J $@-files -o $@ $^ $(FORTOS)/tests/host/hashing.f90 \
-		$(FORTOS)/tests/host/bytes.f90
+	gfortran -std=f2018 -Wall -Wextra -Wno-integer-division -Wno-function-elimination -O2 -g -fcheck=all -J $@-files -o $@ $^ \
+		$(SEED)/tests/bytes.f90
 test-layered-disk: $(LAYERED_SEEDS:%=layered-seed-%)
 layered-seed-%: $(B)/layered
 	@$< $* 4000

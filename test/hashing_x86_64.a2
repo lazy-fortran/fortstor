@@ -1,0 +1,95 @@
+! SHA-256 for hashes.f90 with the instructions of the processor
+! Sources: Intel's manual, volume 2, SHA256RNDS2, SHA256MSG1, SHA256MSG2, CPUID. FIPS 180-4.
+
+:x_can_hash                             ! t0 = can_hash(): 1 with SHA and SSSE3
+53                                      ! push rbx
+45 31 c0                                ! xor r8d, r8d
+31 c0                                   ! xor eax, eax
+0f a2                                   ! cpuid
+83 f8 07                                ! cmp eax, 7
+72 22                                   ! jb none
+b8 01 00 00 00                          ! mov eax, 1
+0f a2                                   ! cpuid
+0f ba e1 09                             ! bt ecx, 9
+73 15                                   ! jae none
+b8 07 00 00 00                          ! mov eax, 7
+31 c9                                   ! xor ecx, ecx
+0f a2                                   ! cpuid
+0f ba e3 1d                             ! bt ebx, 1d
+73 06                                   ! jae none
+41 b8 01 00 00 00                       ! mov r8d, 1
+5b                                      ! none: pop rbx
+return
+
+:x_hash_blocks                          ! call hash_blocks(h, k, bytes): whole blocks of 64 bytes
+stack_to t1
+49 8b 79 18                             ! mov rdi, [r9+18]
+48 8b 3f                                ! mov rdi, [rdi]
+49 8b 51 10                             ! mov rdx, [r9+10]
+48 8b 12                                ! mov rdx, [rdx]
+4d 8b 49 08                             ! mov r9, [r9+8]
+49 8b 31                                ! mov rsi, [r9]
+49 8b 49 08                             ! mov rcx, [r9+8]
+48 c1 e9 06                             ! shr rcx, 6
+0f 84 24 01 00 00                       ! je done
+48 b8 03 02 01 00 07 06 05 04           ! movabs rax, 405060700010203
+66 4c 0f 6e c0                          ! movq xmm8, rax
+48 b8 0b 0a 09 08 0f 0e 0d 0c           ! movabs rax, c0d0e0f08090a0b
+66 4c 0f 6e c8                          ! movq xmm9, rax
+66 45 0f 6c c1                          ! punpcklqdq xmm8, xmm9
+f3 0f 6f 4f 20                          ! movdqu xmm1, [rdi+20]
+f3 44 0f 6f 0f                          ! movdqu xmm9, [rdi]
+41 0f c6 c9 22                          ! shufps xmm1, xmm9, 22
+f3 0f 6f 57 30                          ! movdqu xmm2, [rdi+30]
+f3 44 0f 6f 4f 10                       ! movdqu xmm9, [rdi+10]
+41 0f c6 d1 22                          ! shufps xmm2, xmm9, 22
+66 44 0f 6f d1                          ! block: movdqa xmm10, xmm1
+66 44 0f 6f da                          ! movdqa xmm11, xmm2
+f3 0f 6f 1e                             ! movdqu xmm3, [rsi]
+66 41 0f 38 00 d8                       ! pshufb xmm3, xmm8
+f3 0f 6f 66 10                          ! movdqu xmm4, [rsi+10]
+66 41 0f 38 00 e0                       ! pshufb xmm4, xmm8
+f3 0f 6f 6e 20                          ! movdqu xmm5, [rsi+20]
+66 41 0f 38 00 e8                       ! pshufb xmm5, xmm8
+f3 0f 6f 76 30                          ! movdqu xmm6, [rsi+30]
+66 41 0f 38 00 f0                       ! pshufb xmm6, xmm8
+31 c0                                   ! xor eax, eax
+f3 0f 6f 04 02                          ! rounds: movdqu xmm0, [rdx+rax*1]
+f3 0f 6f 7c 02 10                       ! movdqu xmm7, [rdx+rax*1+10]
+0f c6 c7 88                             ! shufps xmm0, xmm7, 88
+66 0f fe c3                             ! paddd xmm0, xmm3
+0f 38 cb d1                             ! sha256rnds2 xmm2, xmm1, xmm0
+66 0f 70 c0 0e                          ! pshufd xmm0, xmm0, e
+0f 38 cb ca                             ! sha256rnds2 xmm1, xmm2, xmm0
+0f 38 cc dc                             ! sha256msg1 xmm3, xmm4
+66 0f 6f fe                             ! movdqa xmm7, xmm6
+66 0f 3a 0f fd 04                       ! palignr xmm7, xmm5, 4
+66 0f fe df                             ! paddd xmm3, xmm7
+0f 38 cd de                             ! sha256msg2 xmm3, xmm6
+66 0f 6f fb                             ! movdqa xmm7, xmm3
+66 0f 6f dc                             ! movdqa xmm3, xmm4
+66 0f 6f e5                             ! movdqa xmm4, xmm5
+66 0f 6f ee                             ! movdqa xmm5, xmm6
+66 0f 6f f7                             ! movdqa xmm6, xmm7
+83 c0 20                                ! add eax, 20
+3d 00 02 00 00                          ! cmp eax, 200
+75 ac                                   ! jne rounds
+66 41 0f fe ca                          ! paddd xmm1, xmm10
+66 41 0f fe d3                          ! paddd xmm2, xmm11
+48 83 c6 40                             ! add rsi, 40
+48 ff c9                                ! dec rcx
+0f 85 5e ff ff ff                       ! jne block
+66 45 0f ef c9                          ! pxor xmm9, xmm9
+66 0f 70 c1 0b                          ! pshufd xmm0, xmm1, b
+66 41 0f 62 c1                          ! punpckldq xmm0, xmm9
+f3 0f 7f 07                             ! movdqu [rdi], xmm0
+66 0f 70 c2 0b                          ! pshufd xmm0, xmm2, b
+66 41 0f 62 c1                          ! punpckldq xmm0, xmm9
+f3 0f 7f 47 10                          ! movdqu [rdi+10], xmm0
+66 0f 70 c1 01                          ! pshufd xmm0, xmm1, 1
+66 41 0f 62 c1                          ! punpckldq xmm0, xmm9
+f3 0f 7f 47 20                          ! movdqu [rdi+20], xmm0
+66 0f 70 c2 01                          ! pshufd xmm0, xmm2, 1
+66 41 0f 62 c1                          ! punpckldq xmm0, xmm9
+f3 0f 7f 47 30                          ! movdqu [rdi+30], xmm0
+return

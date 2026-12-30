@@ -1,6 +1,6 @@
 # Design of fortstor
 
-fortstor keeps data: encrypted, with their history, on one disk or many. It is a library in Fortran, the same on Linux and in [FortOS](https://github.com/lazy-fortran/fortos).
+fortstor keeps data: encrypted, with their history, on one disk or many. It is a library in Fortran, the same on Linux and in FortOS.
 This document says how it is built and what is undecided. [FORMAT.md](FORMAT.md) defines the bytes. [Storage](https://github.com/lazy-fortran/.github/blob/main/STORAGE.md) says how it fits to the other projects,
 compares related systems and lists the dangers.
 

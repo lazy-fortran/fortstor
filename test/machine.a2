@@ -1,0 +1,14 @@
+! For machine.f90, on x86-64. t0, t1 and t2 are r8, r9 and r10
+
+:x_copy_bytes                           ! call copy_bytes(from, to)
+stack_to t1
+load64 t2 t1 8
+load64 t0 t1 10
+load64 t2 t2 0                          ! to
+load64 t1 t0 8                          ! number of bytes
+load64 t0 t0 0                          ! from
+4c 89 c6                                ! mov rsi, r8
+4c 89 d7                                ! mov rdi, r10
+4c 89 c9                                ! mov rcx, r9
+f3 a4                                   ! rep movsb
+return

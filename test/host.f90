@@ -1,4 +1,4 @@
-! Procedures of machine_ffi.f90 in FortOS that the library needs, for programs that gfortran translates
+! Procedures of machine.f90 and of the module of FortOS with this name, for programs that gfortran translates
 subroutine move_bytes(from, to, count)
   use, intrinsic :: iso_fortran_env, only: int64
   use, intrinsic :: iso_c_binding, only: c_intptr_t, c_size_t
@@ -33,3 +33,18 @@ subroutine copy_bytes(from, to)
   character(len=1), intent(inout) :: to(:)
   to(1:size(from)) = from
 end subroutine copy_bytes
+
+function can_hash() result(r)
+  implicit none
+  integer :: r
+  r = 0
+end function can_hash
+
+subroutine hash_blocks(h, k, bytes)    ! never called, see can_hash
+  use, intrinsic :: iso_fortran_env, only: int64
+  implicit none
+  integer(int64), intent(inout) :: h(:)
+  integer(int64), intent(in) :: k(:)
+  character(len=1), intent(in) :: bytes(:)
+  if (size(k) + size(bytes) > 0) h = 0
+end subroutine hash_blocks
