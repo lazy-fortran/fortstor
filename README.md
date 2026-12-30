@@ -1,7 +1,7 @@
 # fortstor
 
 A store for Fortran programs: values found by their hash, sorted maps of them, and names that change together or not at all. It works embedded in a program, without a server.
-[FortOS](https://github.com/lazy-fortran/fortos) keeps the files of its Linux programs in it, [fx](https://github.com/lazy-fortran/fx) and [dat](https://github.com/lazy-fortran/dat) will keep their data there.
+[FortOS](https://github.com/lazy-fortran/fortos) keeps the files of its Linux programs in it, [fortsched](https://github.com/lazy-fortran/fortsched) and [dat](https://github.com/lazy-fortran/dat) will keep their data there.
 
 [DESIGN.md](DESIGN.md) says how it is built, in which order, and what is undecided. [Storage](https://github.com/lazy-fortran/.github/blob/main/STORAGE.md) says what belongs here and what to its users, and compares related projects. Until December 2026 library and format were called fortstore. The tag `fortstore-1` reads stores of that time.
 
