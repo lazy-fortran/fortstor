@@ -2,7 +2,7 @@
 module layer_thread
   use, intrinsic :: iso_fortran_env, only: int64
   use, intrinsic :: iso_c_binding, only: c_ptr, c_null_ptr
-  use fortstd_parallel, only: background_t, background_start, background_wait
+  use fortstd_parallel, only: background_t, background_start, background_wait, parallel_do
   use fortstd_status, only: status_t
   use fortstd_system, only: time_now
   use layer_lock, only: hold, release, wait_for_wish, wish_upload, wait_for_upload, tell_change
@@ -73,25 +73,17 @@ contains
       end subroutine send
     end interface
     integer, intent(in) :: regions
-    type(background_t) :: helper(most_threads - 1)
-    type(status_t) :: status
-    integer :: i, count
+    integer :: threads
     send_now => send
-    count = 0
-    do i = 1, min(most_threads, regions) - 1
-      call background_start(helper(i), help, c_null_ptr, status)
-      if (.not. status%ok()) exit      ! fewer do it too
-      count = i
-    end do
-    call send()
-    do i = 1, count
-      call background_wait(helper(i))
-    end do
+    threads = max(1, min(most_threads, regions))
+    call parallel_do(help, int(threads, int64), threads, c_null_ptr, waiting=.true.)
   end subroutine crew
 
-  recursive subroutine help(context)
+  recursive subroutine help(item, thread, context)
+    integer(int64), intent(in) :: item
+    integer, intent(in) :: thread
     type(c_ptr), intent(in) :: context
-    associate (unused => context); end associate
+    associate (unused => item, also => thread, neither => context); end associate
     call send_now()
   end subroutine help
 
