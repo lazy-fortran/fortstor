@@ -76,8 +76,39 @@ One short list for each vault. What is not stated has the default.
 | snapshots | each hour for a day, each day for a month |
 | deletion | current data by a person only. On a full disk the older half of the snapshots goes. In a cache everything may go, cheapest first |
 | confirmed | when the data are on the disk. A cache does not wait |
+| encryption | on. An open vault uses suite 1 of FORMAT.md, which only notices damage. Fixed when the vault is created |
+| local room | no limit. With a limit and a second place, see [layers of devices](#layers-of-devices) |
 
 Only the copies that can fail apart count. Two folders on one disk are one, and all disks of a storage network (SAN) are one.
+
+## Layers of devices
+
+*Planned.* A vault can lie on a fast device with little room and a slow one with much, such as a folder on an SSD above object storage.
+
+| Place | Holds |
+|---|---|
+| memory | blocks read recently, within a fixed budget |
+| fast device | log, index, new packs and packs that are read often |
+| slow device | every pack |
+
+- A change is confirmed as soon as it is in the log on the fast device. Its pack is copied to the slow one afterwards.
+- A pack leaves the fast device only as a whole, and only after its copy was read back and checked. Making room rewrites nothing.
+- If the slow device does not answer, writing goes on until the room for packs without a copy is used up. Then it stops with an error and drops nothing.
+- Every index can be made again from the packs. A program that is killed goes on from the log within seconds.
+
+## Large vaults
+
+*Planned.* The first large user has more than 100 million web pages, most of them a few KiB long.
+
+| Need | Way |
+|---|---|
+| 10 billion contents in a vault | the start record names a list of index files instead of holding it. Files are sorted runs that are merged in levels |
+| many small contents | those stored together are compressed together with Zstandard from [fortzip](https://github.com/lazy-fortran/fortzip) in blocks that can be read alone. The hash is that of the original bytes. What does not shrink stays as it is |
+| many changes at random keys | recent changes to a map are kept in small sorted runs and merged later, so that a change does not rewrite a path from leaf to root |
+| versions of an entry | keys that end with a time. Equal contents are stored once |
+| deletion that has to be complete | a content removed for good leaves all packs on all devices within a time that the vault states |
+
+Each way is measured with 100 million entries before the format takes it in.
 
 ## Undecided
 
@@ -102,11 +133,13 @@ Each point has a proposal. It is settled before the step that needs it, and chan
 |---|---|---|
 | 1 | folders and snapshots in fortstor | done |
 | 2 | FortOS asks for the password at the start and reaches files without Linux | files are listed, read and written at its prompt |
-| 3 | store in a folder on Linux, as the cache of fortcache and fo | a build is not slower than with the store of [fx](https://github.com/lazy-fortran/fx), which is then deleted |
-| 4 | cache shared by several machines | a result of one is used on another, and each works alone |
-| 5 | dat keeps its runs here, encrypted copy off site as a second store that only receives | a restore from the copy gives the same hashes |
-| 6 | several devices, then S3, NFS, search | somebody needs them |
+| 3 | store in a folder on Linux, open vaults, compression, 10 billion contents | 100 million web pages are stored and read back, random kills lose nothing confirmed, the start takes seconds |
+| 4 | object storage as a second device below the folder | the folder stays within its limit, and a lost folder is made again from the bucket |
+| 5 | cache of fortcache and fo | a build is not slower than with the store of [fortsched](https://github.com/lazy-fortran/fortsched), which is then deleted |
+| 6 | cache shared by several machines | a result of one is used on another, and each works alone |
+| 7 | dat keeps its runs here, encrypted copy off site as a second store that only receives | a restore from the copy gives the same hashes |
+| 8 | copies on several devices, adapters for S3 and NFS | somebody needs them |
 
-A cache comes first on Linux because a loss there costs only computing time.
+Web pages come first on Linux because the original collection stays until the new one has proved itself.
 
-Limits of the program, not of the format, that step 3 removes: one store in a program and 1,000 names. Later follow compression, and cutting of large files in machine language, since it limits saving to about 120 MB/s.
+Limits of the program, not of the format, that step 3 removes: one store in a program and 1,000 names. Later follows cutting of large files in machine language, since it limits saving to about 120 MB/s.
