@@ -9,7 +9,7 @@ program stress
   use, intrinsic :: iso_c_binding, only: c_ptr, c_loc, c_f_pointer
   use fortstd_parallel, only: background_t, background_start, background_wait, lock_t, lock_take, lock_give
   use cold_reads, only: disk_parts, only_present, take_missing, fetch_parts
-  use store_disk, only: open_disk, open_layered_disk, close_disk, upload_disk, bucket_place
+  use store_disk, only: open_disk, open_layered_disk, close_disk, upload_disk, disk_use, bucket_place
   use byte_numbers, only: number_at, put_number, get_hash, are_equal
   use key_pages, only: without_key
   use names, only: find_name, set_name, name_at, names_value, names_layers
@@ -28,7 +28,7 @@ program stress
   integer, parameter :: address_length = 80
   character(len=1), allocatable :: b(:), c(:)
   character(len=300) :: path, what
-  integer(int64) :: count, last, done, i, ticks, rate, begin, opened
+  integer(int64) :: count, last, done, i, ticks, rate, begin, opened, here, stored
   integer :: gib, length, batch, k, version
   logical :: is_right, is_done
   type(lock_t), save :: lock
@@ -70,6 +70,8 @@ program stress
   is_done = .true.
   if (what == 'write') call upload_disk(is_done)
   if (.not. is_done) error stop 'the upload fails'
+  call disk_use(here, stored)
+  if (what == 'write') print '(2(a, i0))', 'bytes here: ', here, '  in objects: ', stored
   call close_disk()
 
 contains
