@@ -17,37 +17,73 @@ module s3
   public :: s3_bucket, s3_open, s3_get, s3_put, s3_remove, s3_list, s3_signature, date_text
 
   type :: s3_bucket                    ! one connection, for one thread
-    character(len=:), allocatable, private :: name, region, key, secret, host
+    character(len=:), allocatable, private :: name, region, key, secret, host, urls
     type(web_client_t), private :: client
+    integer, private :: gateway = 0    ! that is used, one of the addresses in urls
     integer :: attempts = 5            ! after a fault of server or line, with a pause that doubles
-    integer(int64) :: limit = 60000000000_int64      ! nanoseconds for one attempt
+    integer(int64) :: limit = 300000000000_int64     ! nanoseconds for one attempt. 32 MiB take long on a slow line
   end type s3_bucket
 
   character(len=*), parameter :: signed = 'host;x-amz-content-sha256;x-amz-date'
   character(len=*), parameter :: signed_range = 'host;range;x-amz-content-sha256;x-amz-date'
   character(len=*), parameter :: space = 'http://s3.amazonaws.com/doc/2006-03-01/'
-  integer(int64), parameter :: first_pause = 100000000_int64
+  integer(int64), parameter :: first_pause = 100000000_int64, connect_limit = 5000000000_int64
+
+  integer, volatile :: preferred = 1   ! gateway that nobody has seen failing since the others. All connections use the same
 
 contains
 
-  subroutine s3_open(b, url, name, region, key, secret, status)            ! connects with the first request
+  ! Connects with the first request. url: one address or several with blanks between them, which lead to the same buckets. If one does
+  ! not answer, the next one is asked
+  subroutine s3_open(b, url, name, region, key, secret, status)
     type(s3_bucket), intent(out) :: b
     character(len=*), intent(in) :: url, name, region, key, secret
     type(status_t), intent(out) :: status
-    type(url_t) :: parts
-    call url_parse(url, parts, status)
-    if (.not. status%ok()) return
-    if (parts%scheme /= 'http') status = status_fail(STD_ERR_UNSUPPORTED, 'only http is possible: '//url)
+    integer :: i
     if (name == '' .or. key == '' .or. secret == '') status = status_fail(STD_ERR_ARGUMENT, 'bucket, key or secret is missing')
     if (len(secret) > 60) status = status_fail(STD_ERR_ARGUMENT, 'the secret is too long')
+    if (url == '') status = status_fail(STD_ERR_ARGUMENT, 'the address of the server is missing')
     if (.not. status%ok()) return
+    b%urls = trim(adjustl(url))//' '
     b%name = name
     b%region = region
     b%key = key
     b%secret = secret
+    do i = gateways(b), 1, -1          ! an error in any of them shows now
+      call use_gateway(b, i, status)
+      if (.not. status%ok()) return
+    end do
+  end subroutine s3_open
+
+  integer function gateways(b)
+    type(s3_bucket), intent(in) :: b
+    integer :: i
+    gateways = 0
+    do i = 2, len(b%urls)
+      if (b%urls(i:i) == ' ' .and. b%urls(i - 1:i - 1) /= ' ') gateways = gateways + 1
+    end do
+  end function gateways
+
+  subroutine use_gateway(b, n, status)
+    type(s3_bucket), intent(inout) :: b
+    integer, intent(in) :: n           ! counts from 1 and begins again behind the last one
+    type(status_t), intent(out) :: status
+    type(url_t) :: parts
+    integer :: i, first, last
+    b%gateway = mod(n - 1, gateways(b)) + 1
+    last = 0
+    do i = 1, b%gateway
+      first = last + verify(b%urls(last + 1:), ' ')
+      last = first + index(b%urls(first:), ' ') - 2
+    end do
+    call url_parse(b%urls(first:last), parts, status)
+    if (.not. status%ok()) return
+    if (parts%scheme /= 'http') status = status_fail(STD_ERR_UNSUPPORTED, 'only http is possible: '//b%urls(first:last))
+    if (.not. status%ok()) return
     call url_host(parts%host, parts%port, b%host)
     call client_open(b%client, parts%host, parts%port)
-  end subroutine s3_open
+    b%client%connect_limit = connect_limit
+  end subroutine use_gateway
 
   subroutine s3_get(b, object, body, status, first, last)        ! all of it, or the bytes from first to last, which count from 0
     type(s3_bucket), intent(inout) :: b
@@ -147,21 +183,29 @@ contains
     type(http_message_t), intent(out) :: answer
     type(status_t), intent(out) :: status
     type(http_message_t) :: request
+    type(status_t) :: next
     integer :: attempt
     integer(int64) :: pause
+    logical :: is_reused
     pause = first_pause
     do attempt = 1, b%attempts
+      is_reused = b%client%is_open
+      if (.not. is_reused) call use_gateway(b, preferred, next)
       call prepare(b, method, object, query, range, body, request)
       call client_ask(b%client, request, answer, status, b%limit)
       if (status%ok()) then
         if (answer%status < 500 .and. answer%status /= 429) exit
       end if
       call client_close(b%client)
-      if (attempt == 1 .and. .not. status%ok()) cycle          ! the server may have closed a connection that rested
-      if (attempt < b%attempts) call time_sleep(pause)
-      pause = 2*pause
+      if (attempt == 1 .and. .not. status%ok() .and. is_reused) cycle            ! the server has closed a connection that rested
+      if (mod(preferred - 1, gateways(b)) + 1 == b%gateway) preferred = mod(b%gateway, gateways(b)) + 1
+      if (attempt >= gateways(b) .and. attempt < b%attempts) call time_sleep(pause)
+      if (attempt >= gateways(b)) pause = 2*pause
     end do
-    if (.not. status%ok()) return
+    if (.not. status%ok()) then        ! whatever the fault is, nobody has said that the object is not there
+      status%code = STD_ERR_IO
+      return
+    end if
     if (answer%status >= 200 .and. answer%status < 300) return
     status = status_fail(STD_ERR_IO, 'S3 answers '//code(answer%status)//' to '//method//' '//object)
     if (answer%status == 403) status%code = STD_ERR_DENIED

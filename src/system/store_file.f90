@@ -15,7 +15,7 @@ module store_disk
   public :: disk_bytes, read_disk, write_disk, flush_disk, free_region, is_region_ready, random_bytes, open_disk, close_disk, &
             open_layered_disk, room_on_disk, upload_disk, bucket_place
 
-  type :: bucket_place                 ! names of objects begin with prefix, which ends with /
+  type :: bucket_place                 ! names of objects begin with prefix, which ends with /. url: see s3_open
     character(len=:), allocatable :: url, name, region, key, secret, prefix
   end type bucket_place
 

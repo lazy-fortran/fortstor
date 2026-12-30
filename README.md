@@ -26,7 +26,7 @@ State: the library works on a bare disk and in one file on Linux. A store is enc
 Programs for Linux, macOS and Windows take it as a package of fpm and call `open_disk(path, size, is_done)` of [`store_disk`](src/system/store_file.f90) first.
 [`app/stress.f90`](app/stress.f90) shows this and measures it: `fpm run --profile release -- FILE GIB write 1000000`.
 
-With a bucket, a program with several threads reads by [`cold_reads`](src/system/cold_reads.f90), so that nobody waits for the bucket with the lock of the store.
+The address of a bucket may name several gateways to it, and the next one is used if one does not answer. A program with several threads reads by [`cold_reads`](src/system/cold_reads.f90), so that nobody waits for the bucket with the lock of the store.
 
 The core is written in [F1](https://github.com/lazy-fortran/ffc/blob/main/docs/f1.md) and has one store per program. FortOS supplies the module `store_disk` with the disk and random numbers,
 [`test/disk_in_memory.f90`](test/disk_in_memory.f90) is an example. `processor_x86_64.a2` makes use of the instructions of the processor for encryption, `processor_none` does without.

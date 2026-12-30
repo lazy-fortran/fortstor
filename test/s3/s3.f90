@@ -82,6 +82,16 @@ program test_s3
   call s3_open(stranger, 'http://127.0.0.1:'//trim(url), 'pages', 'default', 'some-key', 'another secret', status)
   call s3_get(stranger, 'empty', body, status)
   call check(status%code == STD_ERR_DENIED, 'another secret')
+  ! nobody listens at the first address. The names are signed, so this also shows that each request is signed for its own gateway
+  call s3_open(b, 'http://127.0.0.1:1  http://localhost:'//trim(url), 'pages', 'default', 'some-key', secret, status)
+  call check(status%ok(), 'open with two gateways')
+  call s3_get(b, 'empty', body, status)
+  call check(status%ok() .and. len(body) == 0, 'the second gateway')
+  call s3_open(b, 'http://127.0.0.1:1 http://127.0.0.1:1', 'pages', 'default', 'some-key', secret, status)
+  call s3_get(b, 'empty', body, status)
+  call check(.not. status%ok() .and. status%code /= STD_ERR_NOT_FOUND, 'no gateway answers')
+  call s3_open(b, 'http://127.0.0.1:'//trim(url)//' https://127.0.0.1', 'pages', 'default', 'some-key', secret, status)
+  call check(.not. status%ok(), 'https is refused as a second gateway')
   call s3_open(b, 'https://127.0.0.1', 'pages', 'default', 'some-key', secret, status)
   call check(.not. status%ok(), 'https is refused')
   print '(a)', 'right: objects in a bucket'
