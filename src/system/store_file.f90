@@ -5,6 +5,7 @@ module store_disk
   use fortstd_status, only: status_t
   use fortstd_system, only: file_t, file_open, file_close, file_lock, file_read_at, file_write_at, file_sync, file_free_part, &
                             folder_sync, OPEN_READ_WRITE, CREATE_IF_MISSING, system_bytes => random_bytes
+  use cold_reads, only: fetch_ahead, keep_blocks, forget_blocks
   use layer_lock, only: hold, release
   use layer_table, only: block_bytes, part_bytes, region
   use layer_thread, only: start_uploads, stop_uploads, finish_upload
@@ -15,7 +16,7 @@ module store_disk
   implicit none
   private
   public :: disk_bytes, read_disk, write_disk, flush_disk, free_region, is_region_ready, random_bytes, open_disk, close_disk, &
-            open_layered_disk, room_on_disk, upload_disk, bucket_state, disk_use, bucket_place
+            read_ahead, keep_near, forget_near, open_layered_disk, room_on_disk, upload_disk, bucket_state, disk_use, bucket_place
 
   type :: bucket_place                 ! names of objects begin with prefix, which ends with /. url: see s3_open
     character(len=:), allocatable :: url, name, region, key, secret, prefix
@@ -124,6 +125,22 @@ contains
     is_done = status%ok()
     bytes(got + 1:) = achar(0)
   end subroutine read_disk
+
+  ! ------ For the next start, which shall not wait for a bucket again and again
+
+  subroutine read_ahead(at, length)    ! these places will be read next
+    integer(int64), intent(in) :: at(:), length(:)
+    if (is_layered) call fetch_ahead(at, length)
+  end subroutine read_ahead
+
+  subroutine keep_near(at, length)     ! the next start reads this place. Only a quarter of the file holds such places
+    integer(int64), intent(in) :: at, length
+    if (is_layered) call keep_blocks(at, length)
+  end subroutine keep_near
+
+  subroutine forget_near()             ! all of them
+    if (is_layered) call forget_blocks()
+  end subroutine forget_near
 
   subroutine write_disk(at, bytes, is_done)
     integer(int64), intent(in) :: at

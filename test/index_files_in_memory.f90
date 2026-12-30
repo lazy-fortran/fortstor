@@ -52,15 +52,15 @@ contains
     end do
   end subroutine write_index_file
 
-  subroutine read_index_block(address, length, b, content, is_done)
+  subroutine read_index_block(address, length, b, behind, content, is_done)
     integer(int64), intent(in) :: address
-    integer, intent(in) :: length, b
+    integer, intent(in) :: length, b, behind
     character(len=1), intent(inout) :: content(:)
     logical, intent(out) :: is_done
     integer :: at
     at = 0
     if (b > 0) at = index_first + (b - 1)*index_block
-    is_done = state(int(address)) /= 0 .and. damaged(int(address)) /= b .and. at + size(content) <= length
+    is_done = state(int(address)) /= 0 .and. damaged(int(address)) /= b .and. behind <= length .and. at + size(content) <= length
     if (is_done) call copy_part(bytes, (int(address) - 1)*place_size + at + 1, content, 1, size(content))
   end subroutine read_index_block
 

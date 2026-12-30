@@ -1,19 +1,20 @@
 ! Reading envelopes. A block is checked and made readable once, when it comes from the disk. The last ones stay in memory.
 module blocks
   use, intrinsic :: iso_fortran_env, only: int64
-  use store_disk, only: read_disk
+  use store_disk, only: read_disk, keep_near
   use byte_numbers, only: copy_part
   use envelopes, only: envelope, block_size, tag_size, header_size, unit, open_header, open_block, block_of, first_of_block, &
-                       size_of_block
+                       size_of_block, stored_size
   implicit none
   private
   public :: open_blocks, forget_blocks, forget_place, set_domain_key, domain_key, read_part, read_header, read_envelope, &
-            chunk_size, read_chunk, keep_chunk
+            chunk_size, read_chunk, keep_chunk, place_of_part, keep_part, is_readable
 
   integer, parameter :: slot_count = 67108864/block_size, run_limit = 1048576/block_size, envelope_slots = 256
   integer, parameter :: chunk_size = block_size      ! of a frame that was expanded, see frames.f90
   integer(int64), parameter :: chunk_limit = 8388608/block_size         ! more than the chunks of a frame
   character(len=1) :: domain_key(32)
+  logical :: is_readable = .true.      ! the disk gave what read_envelope asked for last, be it an envelope or not
   character(len=1), allocatable :: cached(:)         ! slot_count blocks
   integer(int64), allocatable :: cached_block(:)     ! address of the block in the slot, -1: none, below it: see chunk_key
   character(len=1), allocatable :: raw(:)            ! a run of blocks as they come from the disk
@@ -131,6 +132,23 @@ contains
     end do
   end subroutine read_part
 
+  subroutine place_of_part(address, length, position, at, bytes) ! on the disk, for the content from this position to the end
+    integer(int64), intent(in) :: address
+    integer, intent(in) :: length, position
+    integer(int64), intent(out) :: at, bytes
+    at = address + int(block_of(position), int64)*block_size
+    bytes = address + stored_size(length) - at
+  end subroutine place_of_part
+
+  subroutine keep_part(address, length, position)    ! and the header, for the next start
+    integer(int64), intent(in) :: address
+    integer, intent(in) :: length, position
+    integer(int64) :: at, bytes
+    call place_of_part(address, length, position, at, bytes)
+    call keep_near(address, int(unit, int64))
+    call keep_near(at, bytes)
+  end subroutine keep_part
+
   subroutine find_envelope(address, length, kind, s, is_done)    ! s: its slot
     integer(int64), intent(in) :: address
     integer, intent(in) :: length, kind
@@ -194,6 +212,7 @@ contains
     type(envelope), intent(inout) :: e
     logical, intent(out) :: is_valid
     call read_disk(address, raw(1:unit), is_valid)
+    is_readable = is_valid
     if (is_valid) call open_header(e, domain_key, kind, raw(1:header_size), is_valid)
   end subroutine read_header
 
@@ -212,7 +231,10 @@ contains
     do b = 0, last
       length = whole_units(size_of_block(e, b) + tag_size)
       if (b == 0) length = whole_units(size_of_block(e, b) + tag_size + header_size)
-      if (b > 0 .or. length > unit) call read_disk(address + int(b, int64)*block_size, raw(1:length), is_valid)
+      if (b > 0 .or. length > unit) then
+        call read_disk(address + int(b, int64)*block_size, raw(1:length), is_valid)
+        is_readable = is_valid
+      end if
       if (is_valid) call take_block(e, b, 0, content, first_of_block(b), is_valid)
       if (.not. is_valid) return
     end do

@@ -250,7 +250,7 @@ There are two start records of at most 4096 bytes. A new one is written to one p
 The state is this one and the later changes in the log. If the numbers at the two places differ, one was lost. Then the next change writes both again, because it may rely on packs that only the newer one names.
 The map of names has the entries of the changes with kind 4, each followed by number and time of the change.
 
-A start record is due when the log behind it has 32 MiB or 131,072 values, so that opening is quick. A change with more than 262,144 new values or 1000 new packs does not go to the log. It is the new start record.
+A start record is due when the log behind it has 32 MiB, 131,072 values or 64 packs, so that opening is quick. A change with more than 262,144 new values or 1000 new packs does not go to the log. It is the new start record.
 
 ## Order of writing
 

@@ -24,11 +24,11 @@ contains
     is_done = trouble == 0
   end subroutine write_index_file
 
-  subroutine read_index_block(address, length, b, content, is_done)       ! block b, from 0. The file has length bytes of content
+  subroutine read_index_block(address, length, b, behind, content, is_done)         ! block b, from 0, as read_part
     integer(int64), intent(in) :: address
-    integer, intent(in) :: length, b
+    integer, intent(in) :: length, b, behind         ! length: bytes of content that the file has
     character(len=1), intent(inout) :: content(:)
     logical, intent(out) :: is_done
-    call read_part(address, length, kind_index, first_of_block(b), first_of_block(b) + size(content), content, is_done)
+    call read_part(address, length, kind_index, first_of_block(b), max(behind, first_of_block(b) + size(content)), content, is_done)
   end subroutine read_index_block
 end module index_files
