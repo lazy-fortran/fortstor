@@ -116,7 +116,9 @@ again. Reading everything once, as a cleaning or a new search index does, theref
 | the often used ones change all the time | 1 % | 66 % | 66 % |
 | | 20 % | 33 % | 31 % |
 
-*Not done:* reading several missing blocks at the same time, limits of speed, a second reader of the same bucket, and tests with real reads.
+- **Nobody waits for others.** The core serves one thread at a time. A read that needs the bucket therefore gives up, tells which parts are missing, and starts again when they were fetched at the same time over several connections, without the lock.
+
+*Not done:* limits of speed, a second reader of the same bucket, and tests with real reads.
 
 ## Large vaults
 

@@ -197,7 +197,11 @@ contains
     integer :: k
     integer(int64) :: before
     before = blocks_fetched
-    call layered_read(int(at, int64)*sector, b, is_right)
+    if (random(2) == 0) then
+      call layered_read(int(at, int64)*sector, b, is_right)
+    else
+      call read_in_rounds(int(at, int64)*sector, b, is_right)
+    end if
     if (blocks_fetched > before) cold = cold + 1
     if (is_right) then
       do k = 0, count - 1
@@ -210,6 +214,31 @@ contains
       end do
     end if
   end subroutine check
+
+  subroutine read_in_rounds(at, b, is_right)         ! as threads with one lock do. The read itself never fetches
+    integer(int64), intent(in) :: at
+    character(len=1), intent(inout) :: b(:)
+    logical, intent(out) :: is_right
+    type(disk_parts) :: parts
+    integer(int64) :: before
+    integer :: round, i
+    logical :: is_fetched
+    do round = 1, 4
+      before = blocks_fetched
+      call only_present(.true.)
+      call layered_read(at, b, is_right)
+      call only_present(.false.)
+      call take_missing(parts)
+      if (blocks_fetched /= before) call fail('a read of present blocks has fetched some')
+      if (is_right .neqv. parts%count == 0) call fail('a missing part without a note')
+      if (is_right) return
+      do i = 1, parts%count
+        call fetch_part(parts%at(i), parts%length(i), is_fetched)
+        if (.not. is_fetched) return
+      end do
+    end do
+    call layered_read(at, b, is_right)               ! there may be no room for them
+  end subroutine read_in_rounds
 
   subroutine read_some()
     integer :: at, count
