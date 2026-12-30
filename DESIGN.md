@@ -106,6 +106,9 @@ Only the copies that can fail apart count. Two folders on one disk are one, and 
 | many small contents | those stored together are compressed together with Zstandard from [fortzip](https://github.com/lazy-fortran/fortzip) in blocks that can be read alone. The hash is that of the original bytes. What does not shrink stays as it is |
 | many changes at random keys | recent changes to a map are kept in small sorted runs and merged later, so that a change does not rewrite a path from leaf to root |
 | versions of an entry | keys that end with a time. Equal contents are stored once |
+| room without rewriting | originals and results that can be computed again lie in separate packs. A full device drops whole packs of results, and originals that have a copy below |
+| memory | the index stays on disk. Memory holds blocks read recently and the entries that no index file has yet, both within a fixed budget |
+| several stores | everything that belongs to an open store lies in one record, so that a program opens as many as it needs |
 | deletion that has to be complete | a content removed for good leaves all packs on all devices within a time that the vault states |
 
 Each way is measured with 100 million entries before the format takes it in.
@@ -142,4 +145,7 @@ Each point has a proposal. It is settled before the step that needs it, and chan
 
 Web pages come first on Linux because the original collection stays until the new one has proved itself.
 
-Limits of the program, not of the format, that step 3 removes: one store in a program and 1,000 names. Later follows cutting of large files in machine language, since it limits saving to about 120 MB/s.
+**Two parts of the source.** The core has contents, maps, names, log and cleaning. It is written in the [Fortran of F1](https://github.com/lazy-fortran/ffc/blob/main/docs/f1.md) and also runs in FortOS. The devices for Linux, macOS and Windows and the
+compression use fortstd and fortzip in full Fortran. A program without compression refuses a vault that has it.
+
+Limits of the program, not of the format, that step 3 removes: one store in a program, 1,000 names, and 2,000,000 contents, since the index lies in memory. Later follows cutting of large files in machine language, since it limits saving to about 120 MB/s.
