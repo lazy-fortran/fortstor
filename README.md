@@ -1,7 +1,7 @@
 # fortstor
 
 A store for Fortran programs: values found by their hash, sorted maps of them, and names that change together or not at all. It works embedded in a program, without a server.
-[FortOS](https://github.com/lazy-fortran/fortos) keeps the files of its Linux programs in it, [fortsched](https://github.com/lazy-fortran/fortsched) and [dat](https://github.com/lazy-fortran/dat) will keep their data there.
+FortOS keeps the files of its Linux programs in it, [fortsched](https://github.com/lazy-fortran/fortsched) and [dat](https://github.com/lazy-fortran/dat) will keep their data there.
 
 [DESIGN.md](DESIGN.md) says how it is built, in which order, and what is undecided. [Storage](https://github.com/lazy-fortran/.github/blob/main/STORAGE.md) says what belongs here and what to its users, and compares related projects. Until December 2026 library and format were called fortstore. The tag `fortstore-1` reads stores of that time.
 
@@ -32,7 +32,7 @@ The core is written in [F1](https://github.com/lazy-fortran/ffc/blob/main/docs/f
 [`test/disk_in_memory.f90`](test/disk_in_memory.f90) is an example. `processor_x86_64.a2` makes use of the instructions of the processor for encryption, `processor_none` does without.
 
 ```sh
-make -j -O test     # needs gfortran, fpm, git, python3 with cryptography. Downloads FortOS at a fixed commit for F1
+make -j -O test     # needs gfortran, fpm, git, python3 with cryptography. Downloads ffc at a fixed commit for F1
 ```
 
 `make rescue` builds `build/rescue` for Linux. It copies the files of a stick or an image of one to a new folder, with the password or the recovery key and without

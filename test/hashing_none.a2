@@ -1,0 +1,7 @@
+! For hashes.f90 without instructions of the processor for SHA-256
+
+:x_can_hash
+set t0 0
+return
+:x_hash_blocks                          ! never called
+return
