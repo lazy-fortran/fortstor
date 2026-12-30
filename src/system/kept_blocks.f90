@@ -6,7 +6,7 @@ module kept_blocks
   use, intrinsic :: iso_fortran_env, only: int8, int64
   implicit none
   private
-  public :: open_kept, enter_block, use_block, leave_block, next_to_go, hold_here, let_all_go, held_here
+  public :: open_kept, enter_block, use_block, leave_block, next_to_go, hold_here, let_all_go, most_held
 
   integer(int8), parameter :: count_bits = 3_int8, is_kept = 4_int8, is_queued = 8_int8, was_here = 16_int8, &
                               is_fixed = 32_int8
@@ -17,16 +17,17 @@ module kept_blocks
   type(queue) :: short, long, gone     ! gone: those that left the short one lately
   integer(int8), allocatable :: state(:)             ! of block b at the place b + 1
   integer(int64), allocatable :: fixed(:)            ! blocks that may not go. There is room for a limited number
-  integer(int64) :: held_here = 0
+  integer(int64) :: held = 0, most_held = 0
 
 contains
 
-  subroutine open_kept(blocks, most_fixed)
-    integer(int64), intent(in) :: blocks, most_fixed
+  subroutine open_kept(blocks, most)   ! most: that may be held
+    integer(int64), intent(in) :: blocks, most
     if (allocated(state)) deallocate (state, fixed)
     allocate (state(blocks), source=0_int8)
-    allocate (fixed(most_fixed))
-    held_here = 0
+    allocate (fixed(most))
+    most_held = most
+    held = 0
     call empty(short)
     call empty(long)
     call empty(gone)
@@ -116,22 +117,22 @@ contains
 
   subroutine hold_here(b)              ! here or not yet. Without room it is a block like all others
     integer(int64), intent(in) :: b
-    if (iand(state(b + 1), is_fixed) /= 0 .or. held_here == size(fixed)) return
+    if (iand(state(b + 1), is_fixed) /= 0 .or. held == most_held) return
     state(b + 1) = ior(state(b + 1), is_fixed)
-    held_here = held_here + 1
-    fixed(held_here) = b
+    held = held + 1
+    fixed(held) = b
   end subroutine hold_here
 
   subroutine let_all_go()
     integer(int64) :: i, b
-    do i = 1, held_here
+    do i = 1, held
       b = fixed(i)
       state(b + 1) = iand(state(b + 1), not(is_fixed))
       if (iand(state(b + 1), is_kept + is_queued) /= is_kept) cycle
       state(b + 1) = ior(state(b + 1), is_queued)
       call append(short, b)
     end do
-    held_here = 0
+    held = 0
   end subroutine let_all_go
 
   subroutine remember(b)               ! as many as the long queue has
