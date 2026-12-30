@@ -3,12 +3,13 @@ module local_device
   use, intrinsic :: iso_fortran_env, only: int64
   implicit none
   private
-  public :: read_journal, append_journal, sync_journal, replace_journal, is_device_empty, device_read, device_write, device_sync, &
+  public :: read_journal, append_journal, sync_journal, replace_journal, is_device_empty, device_read, device_read_at_hand, &
+            device_write, device_sync, &
             device_free, random_number_64, random, make_device, cut_power, exchange_device, &
             set_seed, blocks_there, is_dead, most_there
   integer, parameter :: sector = 4096, block = 65536
   character(len=1), allocatable :: now(:), safe(:), notes(:)
-  logical, allocatable :: is_dirty(:), is_there_now(:)
+  logical, allocatable :: is_dirty(:), is_there_now(:), is_at_hand(:)      ! the last: read or written, and not forgotten since
   integer :: safe_notes = 0, blocks_there = 0, most_there = 0
   logical :: is_dead = .false.         ! the power is gone, nothing has an effect any more
   integer(int64) :: state = 88172645463325252_int64
@@ -57,10 +58,11 @@ contains
   end subroutine random_number_64
   subroutine make_device(length)       ! empty
     integer, intent(in) :: length
-    if (allocated(now)) deallocate (now, safe, is_dirty, is_there_now)
+    if (allocated(now)) deallocate (now, safe, is_dirty, is_there_now, is_at_hand)
     if (allocated(notes)) deallocate (notes)
     allocate (now(length), safe(length), source=achar(0))
     allocate (is_dirty(length/sector), is_there_now(length/block), source=.false.)
+    allocate (is_at_hand(length/sector), source=.false.)
     blocks_there = 0
     safe_notes = 0
   end subroutine make_device
@@ -74,7 +76,16 @@ contains
     logical, intent(out) :: is_done
     is_done = .not. is_dead
     bytes = now(at + 1:at + size(bytes))
+    is_at_hand(at/sector + 1:(at + size(bytes) - 1)/sector + 1) = .true.
   end subroutine device_read
+  subroutine device_read_at_hand(at, bytes, is_done)
+    integer(int64), intent(in) :: at
+    character(len=1), intent(inout) :: bytes(:)
+    logical, intent(out) :: is_done
+    if (random(4) == 0) is_at_hand(at/sector + 1) = .false.
+    is_done = .not. is_dead .and. all(is_at_hand(at/sector + 1:(at + size(bytes) - 1)/sector + 1))
+    if (is_done) bytes = now(at + 1:at + size(bytes))
+  end subroutine device_read_at_hand
   subroutine device_write(at, bytes, is_done)
     integer(int64), intent(in) :: at
     character(len=1), intent(in) :: bytes(:)
