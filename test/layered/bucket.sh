@@ -36,7 +36,7 @@ tail -1 "$folder/out"
 rm "$store" "$store.journal"
 for threads in 1 16; do                 # with an answer after 10 ms, one after the other could not read more than 100 a second
   "$stress" "$store" 64 threads 1600 3000 $threads > "$folder/out" 2>&1 || fail "$threads threads: $(cat "$folder/out")"
-  tail -1 "$folder/out"
+  grep '^reads per s' "$folder/out"
   within "$threads threads"
 done
 rate=$(sed -n 's/^reads per s: *\([0-9]*\).*/\1/p' "$folder/out")
