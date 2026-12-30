@@ -1,4 +1,5 @@
-! Envelopes of the store: a header and content in sealed blocks, see FORMAT.md. This library knows suite 2 only, AES-256-GCM.
+! Envelopes of the store: a header and content in sealed blocks, see FORMAT.md. Suite 2 is AES-256-GCM. A key of 32 bytes 0 means
+! suite 1: everybody can read the content, and its tags only notice damage.
 ! Sources: FORMAT.md, RFC 5869 (HKDF), RFC 2104 (HMAC).
 module envelopes
   use, intrinsic :: iso_fortran_env, only: int64
@@ -17,6 +18,7 @@ module envelopes
   integer, parameter :: kind_list = 6, kind_packs = 7
 
   type :: envelope
+    integer :: suite
     integer :: size                    ! of the content
     type(gcm_key) :: k
     character(len=1) :: header(128)    ! bytes 33 to 64 are the salt, 65 to 96 the key check
@@ -53,6 +55,10 @@ contains
     character(len=10), parameter :: info = 'fortstor 1'
     character(len=1) :: secret(32), key(32), message(43)
     integer :: i
+    e%suite = 1
+    do i = 1, 32
+      if (domain_key(i) /= achar(0)) e%suite = 2
+    end do
     call authenticate(e%header(33:64), domain_key, secret)
     do i = 1, len(info)
       message(32 + i) = info(i:i)
@@ -64,8 +70,24 @@ contains
     end do
     message(43) = achar(2)
     call authenticate(secret, message, check)
-    call start_gcm(e%k, key)
+    if (e%suite == 2) call start_gcm(e%k, key)
   end subroutine take_keys
+
+  subroutine make_open_tag(e, b, content, tag)       ! of suite 1
+    type(envelope), intent(in) :: e
+    integer, intent(in) :: b
+    character(len=1), intent(in) :: content(:)
+    character(len=1), intent(inout) :: tag(:)
+    character(len=1) :: number(8), hash(32)
+    type(hash_state) :: h
+    call put_number(number, 1, int(b, int64))
+    call start_hash(h)
+    call add_to_hash(h, e%header)
+    call add_to_hash(h, number)
+    if (size(content) > 0) call add_to_hash(h, content)
+    call finish_hash(h, hash)
+    call copy_part(hash, 1, tag, 1, tag_size)
+  end subroutine make_open_tag
 
   ! ------ Places. Blocks and positions count from 0
 
@@ -126,12 +148,12 @@ contains
     end do
     e%header(8) = achar(10)
     call put_number(e%header, 9, int(kind, int64))
-    call put_number(e%header, 17, 2_int64)
     call put_number(e%header, 25, int(length, int64))
     do i = 1, 32
       e%header(32 + i) = salt(i)
     end do
     call take_keys(e, domain_key, check)
+    call put_number(e%header, 17, int(e%suite, int64))
     do i = 1, 32
       e%header(64 + i) = check(i)
     end do
@@ -144,6 +166,10 @@ contains
       now = size_of_block(e, b)
       at = max(header_size, b*block_size)
       call copy_part(content, first + 1, stored, at + 1, now)
+      if (e%suite == 1) then
+        call make_open_tag(e, b, stored(at + 1:at + now), stored(at + now + 1:at + now + tag_size))
+        cycle
+      end if
       call set_nonce(nonce, b)
       call seal_bytes(e%k, nonce, e%header, stored(at + 1:at + now), stored(at + now + 1:at + now + tag_size))
     end do
@@ -164,12 +190,12 @@ contains
       e%header(i) = bytes(i)
     end do
     length = number_at(bytes, 25)
-    is_valid = bytes(1) == 'f' .and. bytes(7) == '1' .and. number_at(bytes, 9) == kind .and. number_at(bytes, 17) == 2 &
-      .and. length >= 0 .and. length <= largest_content
+    is_valid = bytes(1) == 'f' .and. bytes(7) == '1' .and. number_at(bytes, 9) == kind .and. length >= 0 &
+       .and. length <= largest_content
     if (.not. is_valid) return
     e%size = int(length)
     call take_keys(e, domain_key, check)
-    is_valid = are_equal(check, bytes(65:96))
+    is_valid = are_equal(check, bytes(65:96)) .and. number_at(bytes, 17) == e%suite
   end subroutine open_header
 
   subroutine open_block(e, b, bytes, is_valid)       ! its content and its tag. The content is then readable
@@ -177,7 +203,7 @@ contains
     integer, intent(in) :: b
     character(len=1), intent(inout) :: bytes(:)
     logical, intent(out) :: is_valid
-    character(len=1) :: nonce(12), tag(16)
+    character(len=1) :: nonce(12), tag(16), right_tag(16)
     integer :: i, n
     n = size(bytes) - tag_size
     is_valid = n == size_of_block(e, b)
@@ -185,6 +211,11 @@ contains
     do i = 1, tag_size
       tag(i) = bytes(n + i)
     end do
+    if (e%suite == 1) then
+      call make_open_tag(e, b, bytes(1:n), right_tag)
+      is_valid = are_equal(tag, right_tag)
+      return
+    end if
     call set_nonce(nonce, b)
     call open_bytes(e%k, nonce, e%header, bytes(1:n), tag, is_valid)
   end subroutine open_block

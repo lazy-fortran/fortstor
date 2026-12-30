@@ -1,5 +1,5 @@
-! Compares envelopes with those of test/format.py: d below is the SHA-256 of eight of them, one after another. Then every kind of
-! change has to be noticed.
+! Compares envelopes with those of test/format.py: the SHA-256 of eight of them, one after another, for each suite. Then every kind
+! of change has to be noticed.
 program test_envelopes
   use, intrinsic :: iso_fortran_env, only: int64
   use hashes, only: hash_state, start_hash, add_to_hash, end_hash
@@ -18,15 +18,24 @@ program test_envelopes
   do i = 1, size(content)
     content(i) = achar(content_at(i - 1))
   end do
-  call start_hash(h)
-  do n = 1, 8
-    call compare(sizes(n))
+  call compare_all('0230008f6f89a7a81c12b68468da5ebf66022158fae958bd21a0bcd086b68c63')
+  do i = 1, 32
+    key(i) = achar(0)
   end do
-  call end_hash(h, digits)
-  call check(digits == '0230008f6f89a7a81c12b68468da5ebf66022158fae958bd21a0bcd086b68c63', 'bytes of the envelopes')
+  call compare_all('e24a38a17c404aff642ad3f62ec1be877a79adf37dcc3d797645b47567d2c076')
   call note('envelopes are right')
 
 contains
+
+  subroutine compare_all(wanted)
+    character(len=*), intent(in) :: wanted
+    call start_hash(h)
+    do n = 1, 8
+      call compare(sizes(n))
+    end do
+    call end_hash(h, digits)
+    call check(digits == wanted, 'bytes of the envelopes')
+  end subroutine compare_all
 
   function content_at(i) result(r)
     integer, intent(in) :: i
@@ -39,6 +48,8 @@ contains
     type(envelope) :: e, again
     integer :: i, b, at, first, n
     logical :: is_valid
+    character(len=1) :: last
+    last = key(32)
     do i = 1, 32
       salt(i) = achar(mod(length + i - 1, 256))
     end do
@@ -46,10 +57,10 @@ contains
     call add_to_hash(h, stored(1:stored_size(length)))
     call open_header(again, key, kind_index, stored(1:128), is_valid)
     call check(.not. is_valid, 'another kind is refused')
-    key(32) = achar(0)
+    key(32) = achar(77)
     call open_header(again, key, kind_pack, stored(1:128), is_valid)
     call check(.not. is_valid, 'another key is refused')
-    key(32) = achar(31)
+    key(32) = last
     call open_header(again, key, kind_pack, stored(1:128), is_valid)
     call check(is_valid, 'header is accepted')
     call check(again%size == length, 'size')
@@ -59,6 +70,10 @@ contains
       n = size_of_block(again, b)
       call open_block(again, b + 1, stored(at + 1:at + n + 16), is_valid)
       call check(.not. is_valid, 'an exchanged block is refused')
+      stored(at + n + 1) = achar(ieor(ichar(stored(at + n + 1)), 1))
+      call open_block(again, b, stored(at + 1:at + n + 16), is_valid)
+      call check(.not. is_valid, 'a changed bit is noticed')
+      stored(at + n + 1) = achar(ieor(ichar(stored(at + n + 1)), 1))
       call open_block(again, b, stored(at + 1:at + n + 16), is_valid)
       call check(is_valid, 'block is accepted')
       do i = 1, n

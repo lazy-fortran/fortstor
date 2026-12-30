@@ -1,0 +1,160 @@
+! Writes made-up contents into an open store, or checks them: fortstor-stress FILE GIB write|check COUNT [LENGTH [CHANGE]]
+! May be killed at any moment. Afterwards everything up to the number that the name count leads to has to be there.
+program stress
+  use, intrinsic :: iso_fortran_env, only: int64, real64
+  use store_disk, only: open_disk
+  use byte_numbers, only: number_at, put_number, get_hash, are_equal
+  use key_pages, only: without_key
+  use names, only: find_name, set_name, name_at, names_value
+  use values, only: put_value, read_value, has_value, value_size, values_index
+  use sorted_runs, only: entry_count
+  use packs, only: pack_count
+  use store, only: make_store, open_store, commit, sum_up
+  implicit none
+  character(len=1) :: none(1) = ' ', text(5) = ['c', 'o', 'u', 'n', 't'], hash(32), number(8)
+  character(len=1), allocatable :: b(:), c(:)
+  character(len=300) :: path, what
+  integer(int64) :: count, last, done, i, ticks, rate, begin, opened
+  integer :: gib, length, batch, k
+  logical :: is_right, is_done
+
+  call get_command_argument(1, path)
+  gib = int(argument(2, 0_int64))
+  call get_command_argument(3, what)
+  count = argument(4, 0_int64)
+  length = int(argument(5, 200_int64))
+  batch = int(argument(6, 1000_int64))
+  allocate (b(2*length + 16), c(2*length + 16))
+  call system_clock(begin, rate)
+  call open_disk(trim(path), gib*1073741824_int64, is_done)
+  if (.not. is_done) error stop 'the file cannot be opened, or another program has it'
+  call open_store(without_key, none, 0, is_right, is_done)
+  if (.not. is_done .and. what == 'write') then
+    call read_first(is_right)
+    if (is_right) error stop 'the store is damaged'
+    call make_store(without_key, none, 0, none, 1_int64, is_done)
+  end if
+  if (.not. is_done) error stop 'the store does not open'
+  call system_clock(opened)
+  last = present_count()
+  print '(a, f8.3, a, i0, a, i0, a, i0)', 'opened in s: ', real(opened - begin, real64)/rate, '  count: ', last, &
+    '  index entries: ', entry_count(values_index), '  packs: ', pack_count
+  if (what == 'write') call write_more()
+  if (what == 'check') call check_some()
+
+contains
+
+  function argument(n, default) result(r)
+    integer, intent(in) :: n
+    integer(int64), intent(in) :: default
+    integer(int64) :: r
+    character(len=40) :: word
+    integer :: status
+    r = default
+    if (command_argument_count() < n) return
+    call get_command_argument(n, word)
+    read (word, *, iostat=status) r
+    if (status /= 0) error stop 'not a number'
+  end function argument
+
+  subroutine read_first(is_there)      ! something stands at one of the places of the start record
+    use store_disk, only: read_disk
+    logical, intent(out) :: is_there
+    character(len=1) :: page(4096)
+    logical :: is_read
+    call read_disk(0_int64, page, is_read)
+    is_there = page(1) == 'f'
+    call read_disk(67108864_int64, page, is_read)
+    is_there = is_there .or. page(1) == 'f'
+  end subroutine read_first
+
+  function present_count() result(r)
+    integer(int64) :: r
+    integer :: n, kind, found_length
+    integer(int64) :: time
+    character(len=1) :: found(100)
+    r = 0
+    n = find_name(text)
+    if (n == 0) return
+    call name_at(n, found, found_length, kind, hash, time)
+    call read_value(hash, 0_int64, number, is_done)
+    if (.not. is_done) error stop 'the value of a name is gone'
+    r = number_at(number, 1)
+  end function present_count
+
+  subroutine make_content(i, n)        ! into b, from half the length to one and a half
+    integer(int64), intent(in) :: i
+    integer, intent(out) :: n
+    integer(int64) :: x
+    integer :: k
+    x = ieor(i, 6148914691236517205_int64)
+    do k = 1, 3
+      call turn(x)
+    end do
+    n = length/2 + int(mod(ishft(x, -8), int(length + 1, int64)))
+    do k = 1, n, 8
+      call turn(x)
+      call put_number(b, k, x)
+    end do
+  end subroutine make_content
+
+  subroutine turn(x)                   ! Marsaglia, Xorshift RNGs (2003)
+    integer(int64), intent(inout) :: x
+    x = ieor(x, ishft(x, 13))
+    x = ieor(x, ishft(x, -7))
+    x = ieor(x, ishft(x, 17))
+  end subroutine turn
+
+  subroutine write_more()
+    integer :: n
+    integer(int64) :: before, worst
+    done = last
+    worst = 0
+    call system_clock(begin)
+    before = begin
+    do i = last + 1, last + count
+      call make_content(i, n)
+      call put_value(b(1:n), hash)
+      if (mod(i, int(batch, int64)) /= 0 .and. i < last + count) cycle
+      call put_number(number, 1, i)
+      call put_value(number, hash)
+      call set_name(text, names_value, hash)
+      call commit(i, is_done)
+      if (.not. is_done) error stop 'a change fails'
+      call system_clock(ticks)
+      worst = max(worst, ticks - before)
+      before = ticks
+      done = i
+    end do
+    call sum_up(done, is_done)
+    if (.not. is_done) error stop 'the last start record fails'
+    call system_clock(ticks)
+    print '(a, f9.1, a, f9.1, a, f7.3)', 'written in s: ', real(ticks - begin, real64)/rate, '  us each: ', &
+      1d6*real(ticks - begin, real64)/rate/count, '  longest change in s: ', real(worst, real64)/rate
+  end subroutine write_more
+
+  subroutine check_some()              ! count of them at random, and the last ones
+    integer :: n
+    integer(int64) :: x
+    logical :: is_there
+    x = begin
+    call system_clock(begin)
+    do k = 1, int(count)
+      call turn(x)
+      i = 1 + mod(ishft(x, -1), max(1_int64, last))
+      if (k <= 2000) i = max(1_int64, last - k + 1)
+      if (last == 0) exit
+      call make_content(i, n)
+      call get_hash(b(1:n), hash)
+      if (value_size(hash) /= n) error stop 'a content is missing'
+      call read_value(hash, 0_int64, c(1:n), is_done)
+      if (.not. is_done) error stop 'a content cannot be read'
+      if (.not. are_equal(b(1:n), c(1:n))) error stop 'a content has other bytes'
+      hash(1) = achar(ieor(ichar(hash(1)), 1))
+      is_there = has_value(hash)
+      if (is_there) error stop 'a content is there that nobody wrote'
+    end do
+    call system_clock(ticks)
+    print '(a, f9.1)', 'checked, us each: ', 1d6*real(ticks - begin, real64)/rate/max(1_int64, count)
+  end subroutine check_some
+end program stress

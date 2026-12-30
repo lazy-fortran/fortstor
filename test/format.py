@@ -5,6 +5,7 @@ format.py check           checks of the format itself, a few seconds
 format.py example FOLDER  writes the example, always with the same bytes
 format.py show FOLDER     reads a store without a key and prints its names
 format.py disk FILE       checks the store on a bare disk that test/image.f90 of the library wrote
+format.py stress FILE LENGTH  checks an open store in a file that app/stress.f90 wrote with contents of this length
 format.py rescue FILE PROGRAM  lets tools/rescue.f90 copy the folders of that store, as it is and damaged
 """
 import hashlib
@@ -491,11 +492,13 @@ class Store:
 
 
 class Disk(Store):
-    """A store on a bare disk."""
+    """A store on a bare disk or in one file. An open one has no password."""
 
-    def __init__(self, file, password):
+    def __init__(self, file, password=None):
         self.file, self.found, self.names = file, {}, {}
-        self.key = open_lock(file, 1, password)
+        file.seek(PAGE)
+        assert (file.read(PAGE) == bytes(PAGE)) == (password is None)
+        self.key = open_lock(file, 1, password) if password else None
         starts = []
         for place in 0, REGION:
             try:
@@ -908,6 +911,36 @@ def check_disk(path, disk):
     check("the same map has the same hash", make_map(entries, sha) == rest[8:40])
 
 
+def stress_content(i, length):
+    """What app/stress.f90 writes as its content i."""
+    def turn(x):
+        x ^= x << 13 & 0xFFFFFFFFFFFFFFFF
+        x ^= x >> 7
+        return x ^ x << 17 & 0xFFFFFFFFFFFFFFFF
+    x = turn(turn(turn(i ^ 0x5555555555555555)))
+    size, numbers_ = length // 2 + (x >> 8) % (length + 1), []
+    for _ in range(0, size, 8):
+        x = turn(x)
+        numbers_.append(x)
+    return struct.pack(f"<{len(numbers_)}Q", *numbers_)[:size]
+
+
+def check_stress(path, length):
+    """An open store in a file, written by app/stress.f90 and perhaps killed while it did."""
+    with open(path, "rb") as file:
+        store = Disk(file)
+        count = number(store.get(store.names[b"count"][1][8:40]), 0) if store.names else 0
+        chosen = sorted({1 + int.from_bytes(sha(numbers(k)), "little") % count for k in range(300)} | set(range(max(1, count - 50), count + 1))) if count else []
+        wrong = 0
+        for i in chosen:
+            content = stress_content(i, length)
+            try:
+                wrong += store.get(sha(content)) != content
+            except (Damaged, KeyError):
+                wrong += 1
+        check(f"{len(chosen)} of {count} contents", count > 0 and wrong == 0)
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["check"]:
         with tempfile.TemporaryDirectory() as work:
@@ -927,6 +960,9 @@ if __name__ == "__main__":
     elif len(sys.argv) == 3 and sys.argv[1] == "disk":
         with tempfile.TemporaryFile() as disk:
             check_disk(sys.argv[2], disk)
+        sys.exit(check.failed > 0)
+    elif len(sys.argv) == 4 and sys.argv[1] == "stress":
+        check_stress(sys.argv[2], int(sys.argv[3]))
         sys.exit(check.failed > 0)
     elif len(sys.argv) == 4 and sys.argv[1] == "rescue":
         with tempfile.TemporaryDirectory() as work:

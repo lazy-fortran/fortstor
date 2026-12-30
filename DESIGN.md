@@ -43,7 +43,7 @@ vault                                    names, log, key, rules
 contents and maps                        pieces, hashes, index
 packs                                    sealed with AES-256-GCM
 -----------------------------------------------------------------------------------
-devices                                  bare disk | folder | S3
+devices                                  bare disk | file | S3
 ```
 
 A layer uses only those below it. A backend adds, reads, lists and removes packs, appends to a log, replaces a start record and
@@ -53,8 +53,12 @@ offers a lock, so that one writer at a time changes names. It knows neither keys
 |---|---|
 | packs, contents, maps, names, log, cleaning | work |
 | folders, snapshots | work: entries by their path, history of each hour and day |
-| bare disk | works in FortOS. On Linux only the tool `rescue` reads it |
-| folder, more than one device or vault, S3 | planned |
+| bare disk | works in FortOS |
+| one file on Linux | works, also after random kills |
+| room given back to the file system, more than one device or vault, S3 | planned |
+
+**One file instead of a folder of packs.** A bare disk and a file differ only in the module `store_disk`, so the order of writing, recovery and all tests are the same for both.
+The file grows with its contents, and Linux, macOS and Windows can give the room of a free region in its middle back. A folder would need a second way to write, to clean and to recover.
 
 ## Folders and snapshots
 
@@ -83,7 +87,7 @@ Only the copies that can fail apart count. Two folders on one disk are one, and 
 
 ## Layers of devices
 
-*Planned.* A vault can lie on a fast device with little room and a slow one with much, such as a folder on an SSD above object storage.
+*Planned.* A vault can lie on a fast device with little room and a slow one with much, such as a file on an SSD above object storage.
 
 | Place | Holds |
 |---|---|
@@ -146,8 +150,8 @@ Each point has a proposal. It is settled before the step that needs it, and chan
 |---|---|---|
 | 1 | folders and snapshots in fortstor | done |
 | 2 | FortOS asks for the password at the start and reaches files without Linux | files are listed, read and written at its prompt |
-| 3 | store in a folder on Linux, open vaults, compression, 10 billion contents | 100 million web pages are stored and read back, random kills lose nothing confirmed, the start takes seconds |
-| 4 | object storage as a second device below the folder | the folder stays within its limit, and a lost folder is made again from the bucket |
+| 3 | store in a file on Linux, open vaults, compression, 10 billion contents | 100 million web pages are stored and read back, random kills lose nothing confirmed, the start takes seconds |
+| 4 | object storage as a second device below the file | the file stays within its limit, and a lost file is made again from the bucket |
 | 5 | cache of fortcache and fo | a build is not slower than with the store of [fortsched](https://github.com/lazy-fortran/fortsched), which is then deleted |
 | 6 | cache shared by several machines | a result of one is used on another, and each works alone |
 | 7 | dat keeps its runs here, encrypted copy off site as a second store that only receives | a restore from the copy gives the same hashes |

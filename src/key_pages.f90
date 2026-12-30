@@ -10,9 +10,11 @@ module key_pages
   use argon2, only: derive_key
   implicit none
   private
-  public :: write_keys, open_keys, make_recovery_key, memory_blocks, by_password, by_recovery, by_key, recovery_length
+  public :: write_keys, open_keys, make_recovery_key, clear_keys, memory_blocks, by_password, by_recovery, by_key, &
+            without_key, recovery_length
 
   integer, parameter :: by_password = 1, by_recovery = 2, lock_size = 128, recovery_length = 32
+  integer, parameter :: without_key = 4              ! an open store, which everybody can read
   integer, parameter :: by_key = 3     ! the secret is the key itself, from a program that had opened the store
   integer, parameter :: passes = 3, most_passes = 100, most_blocks = 1048576
   integer :: memory_blocks = 65536     ! of 1 KiB for new locks, the second choice of RFC 9106. Tests take less
@@ -63,6 +65,14 @@ contains
     call copy_part(tag, 1, page, at + 97, 16)
   end subroutine make_lock
 
+  subroutine clear_keys(is_done)       ! for an open store
+    logical, intent(out) :: is_done
+    call clear_part(page, 1, unit)
+    call write_disk(int(unit, int64), page, is_done)
+    if (is_done) call write_disk(region_size + unit, page, is_done)
+    if (is_done) call flush_disk(is_done)
+  end subroutine clear_keys
+
   subroutine write_keys(password, length, recovery, key, is_done)
     character(len=1), intent(in) :: password(:), recovery(:), key(:)
     integer, intent(in) :: length
@@ -93,7 +103,9 @@ contains
     integer :: place, at
     is_valid = kind == by_key .and. length == size(key)
     if (is_valid) call copy_part(secret, 1, key, 1, length)
-    if (kind == by_key) return
+    if (kind == without_key) call clear_part(key, 1, size(key))
+    if (kind == without_key) is_valid = .true.
+    if (kind == by_key .or. kind == without_key) return
     do place = 0, 1
       call read_disk(place*region_size + unit, page, is_valid)
       if (is_valid) is_valid = page(1) == 'f' .and. page(4) == 'k' .and. page(8) == '1'

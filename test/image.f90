@@ -4,7 +4,7 @@ program test_image
   use store_disk, only: open_disk, show_disk
   use values, only: start_value, add_to_value, end_value
   use maps, only: start_map, add_to_map, end_map, inline, hashed
-  use key_pages, only: memory_blocks
+  use key_pages, only: memory_blocks, by_password
   use names, only: set_name, names_value, names_map, names_folder
   use store, only: make_store, commit, sum_up
   use byte_numbers, only: put_number, copy_part
@@ -28,7 +28,7 @@ program test_image
     b(i) = achar(int(mod(y/8, 256_int64)))
   end do
   call open_disk(536870912)
-  call make_store(password, 4, recovery, 5_int64, is_done)
+  call make_store(by_password, password, 4, recovery, 5_int64, is_done)
   call check(is_done, 'store')
   text(1) = 'n'
   do turn = 1, 4                       ! a start record after the second. So values stand in packs, index files and changes

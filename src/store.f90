@@ -21,7 +21,7 @@ module store
   use marks, only: marks_index, is_marking, end_marks
   use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, inline, key_limit, rest_limit, entry_size, put_map_entry
   use names, only: name, name_count, name_length, enter_name, forget_removed
-  use key_pages, only: write_keys, open_keys
+  use key_pages, only: write_keys, clear_keys, open_keys, by_password, without_key
   implicit none
   private
   public :: make_store, open_store, commit, sum_up, renew, take_memory
@@ -349,12 +349,16 @@ contains
     allocate (change(change_room + 65536), named(2*named_limit), list(list_room))
   end subroutine take_memory
 
-  subroutine make_store(password, length, recovery, time, is_done)                   ! what was on the disk is lost
+  ! What was on the disk is lost. kind: by_password or without_key, then everybody can read the store
+  subroutine make_store(kind, password, length, recovery, time, is_done)
+    integer, intent(in) :: kind
     character(len=1), intent(in) :: password(:), recovery(:)
     integer, intent(in) :: length
     integer(int64), intent(in) :: time
     logical, intent(out) :: is_done
     character(len=1) :: key(32)
+    is_done = kind == without_key .or. kind == by_password .and. length > 0
+    if (.not. is_done) return
     call take_memory()
     is_done = region_count >= 7
     if (.not. is_done) return
@@ -363,9 +367,14 @@ contains
     if (is_done) call write_disk(region_size, page, is_done)
     if (is_done) call flush_disk(is_done)
     if (.not. is_done) return
-    call random_bytes(key)
+    if (kind == without_key) then
+      call clear_part(key, 1, 32)
+      call clear_keys(is_done)
+    else
+      call random_bytes(key)
+      call write_keys(password, length, recovery, key, is_done)
+    end if
     call set_domain_key(key)
-    call write_keys(password, length, recovery, key, is_done)
     if (.not. is_done) return
     name_count = 0
     change_number = 0
@@ -386,7 +395,7 @@ contains
     may_write = .true.
   end subroutine start_again
 
-  subroutine open_store(kind, secret, length, is_right, is_done) ! kind: by_password, by_recovery or by_key
+  subroutine open_store(kind, secret, length, is_right, is_done) ! kind: by_password, by_recovery, by_key or without_key
     integer, intent(in) :: kind, length
     character(len=1), intent(in) :: secret(:)
     logical, intent(out) :: is_right, is_done        ! is_done is false if something is damaged

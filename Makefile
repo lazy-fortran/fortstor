@@ -12,12 +12,12 @@ FORTOS := build/fortos-$(FORTOS_COMMIT)
 CHAIN := $(FORTOS)/build/x86_64
 B := build/test
 .DELETE_ON_ERROR:
-TESTS := gcm envelopes argon2 sorted_runs store folders
+TESTS := gcm envelopes argon2 sorted_runs store open_store folders
 # Two of the random numbers that found an error: a removed name came back after a recovery, a full disk with little in it stayed full
 KNOWN_SEEDS := 123212011499 28110936777308999
 SEEDS ?= 50
-.PHONY: rescue test test-seeds test-format test-image test-rescue $(TESTS:%=test-%)
-test: $(TESTS:%=test-%) test-format test-image test-rescue $(KNOWN_SEEDS:%=test-seed-%)
+.PHONY: rescue test test-seeds test-format test-image test-rescue test-file $(TESTS:%=test-%)
+test: $(TESTS:%=test-%) test-format test-image test-rescue test-file $(KNOWN_SEEDS:%=test-seed-%)
 
 $(FORTOS)/Makefile:
 	@mkdir -p $(@D)
@@ -43,6 +43,10 @@ LIBRARY := $(addprefix src/,regions.f90 blocks.f90 writing.f90 packs.f90 index_f
 $(B)/store.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/store.f90
 $(B)/folders.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/folders.f90
 $(B)/image.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/image.f90
+# The same store without encryption
+$(B)/open_store.f90: $(B)/store.f90
+	sed 's/is_open = .false./is_open = .true./' $< > $@
+	grep -q 'is_open = .true.' $@
 $(B)/%.f90:
 	@mkdir -p $(B)
 	cat $^ > $@
@@ -82,6 +86,9 @@ test-seed-%: $(B)/seed-%-fast
 	@$(CHAIN)/starter $< > $(B)/seed-$*.log || { echo "fails: make test-seed-$*"; exit 1; }
 test-seeds:
 	$(MAKE) -k $$(for i in $$(seq $(SEEDS)); do echo test-seed-$$(od -An -N7 -tu8 /dev/urandom | tr -d ' '); done)
+
+test-file:                             # the store in a file of Linux, as other programs get it by fpm
+	bash test/file.sh
 
 # The format by itself, and a store of the library read by an independent program
 test-format:

@@ -262,7 +262,7 @@ deleted when neither start record nor any later change in the logs needs it.
 
 ## Bare disk
 
-The disk is divided into regions of 64 MiB, without a table of them. In a region envelopes stand one after another at multiples of 4096, and their headers give their sizes, so a region can be scanned.
+A single file on another system has the same bytes as a disk. The disk is divided into regions of 64 MiB, without a table of them. In a region envelopes stand one after another at multiples of 4096, and their headers give their sizes, so a region can be scanned.
 A new envelope goes behind the last one if it fits, otherwise into a free region. A region is free if nothing in it is needed by a start record, an index file or the log. It may still have old envelopes, which nobody names.
 
 The *address* of an envelope is its first byte, counted from the start of the store, which is a multiple of 64 MiB. Where the hash is the name of a file, the address is 0.
@@ -293,6 +293,8 @@ then the new start record names it too. So whoever has to use the older record s
 | 40-51 | nonce |
 | 52-63 | 0 |
 | 64-111 | the key and its tag: AES-256-GCM with the 32 bytes of Argon2id, one lane, for the secret. Bytes 0-63 are authenticated with it |
+
+A store without a key uses suite 1, and both key pages are zeros.
 
 The recovery key has 32 letters of `0123456789abcdefghjkmnpqrstvwxyz`, which are 160 random bits.
 
