@@ -10,7 +10,7 @@ State: draft. [`test/format.py`](test/format.py) writes and reads this format an
 | A power cut loses only what was not confirmed | [order of writing](#order-of-writing), [start](#start) |
 | Several names change together or not at all | one [change](#change) in the log |
 | Equal parts are stored once | [pieces](#values-and-pieces) cut by content, [maps](#map) whose nodes depend on the content only |
-| Damage is noticed, never returned as data | a check for each block of 64 KiB |
+| Damage is noticed, never returned as data | a check for each block of 8 KiB |
 | Encryption covers everything except sizes and times of files | one [envelope](#envelope) for all parts |
 | A removed key differs from one that never existed | entry `removed` in maps and changes |
 | Simple to read | integers of 8 bytes, one way for each thing |
@@ -52,16 +52,16 @@ so that writing one envelope never touches another. A disk may still write only 
 | 64-95 | key check |
 | 96-127 | 0 |
 
-A stored block has 65,536 bytes, of which the last 16 are its tag. Block 0 lies behind the header, so it has 65,392 bytes of content and all others 65,520.
+A stored block has 8,192 bytes, of which the last 16 are its tag. Block 0 lies behind the header, so it has 8,048 bytes of content and all others 8,176.
 The last block is shorter: its tag follows the content directly.
 
 ```text
 position p of the content     block                              place in the file
-p < 65392                     0                                  128 + p
-otherwise                     b = 1 + (p - 65392) / 65520        65536 b + mod(p - 65392, 65520)
+p < 8048                      0                                  128 + p
+otherwise                     b = 1 + (p - 8048) / 8176          8192 b + mod(p - 8048, 8176)
 ```
 
-So all blocks start at a multiple of 64 KiB, and an envelope of 1024 blocks has exactly 64 MiB, the largest size.
+So all blocks start at a multiple of 8 KiB, and an envelope of 8192 blocks has exactly 64 MiB, the largest size.
 
 | Suite | Block | Tag |
 |---|---|---|
@@ -102,7 +102,7 @@ A pack holds either values or nodes of maps and lists of layers. These die much 
 The content of a pack are frames one after another, then the table, the number of the last change before the pack, the number of bytes in the records of all frames and the number of entries. The number of bytes is larger by 2^30 if they are nodes, here and wherever the size of the records is told.
 
 **Frame.** It starts at a multiple of 8 with the size of its records and the size they have in the pack, 4 bytes each. If both are equal, the records follow as they are, otherwise as one frame of Zstandard
-([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)). The records stand one after another, each starting at a multiple of 8. A frame ends with the record that reaches 32 KiB, so small values are compressed together and a reader needs only one frame for each.
+([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)). The records stand one after another, each starting at a multiple of 8. A frame ends with the record that reaches 8 KiB, so small values are compressed together and a reader needs only one frame for each.
 
 | Bytes | Entry of a table |
 |---|---|
@@ -132,7 +132,7 @@ Entries are sorted by their bytes 0-7, 8-15 and 16-23 as three numbers without s
 
 **Index file.** Its content has three parts:
 
-1. the `n` entries, 1634 in the first block of the envelope, where 32 bytes with 0 follow if there are more, and 1638 in each other one,
+1. the `n` entries, 201 in the first block of the envelope and 204 in each other one. In all blocks but the last with entries, 8 bytes with 0 follow them in the first and 16 in the others,
 2. for each block with entries bytes 0-7 of its first entry,
 3. the filter, `w` = `n / 8` rounded up words of 8 bytes.
 

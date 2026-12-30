@@ -38,12 +38,14 @@ contains
     type(index_table), intent(inout) :: t
     integer, intent(in) :: count, n, level
     logical, intent(out) :: is_done
-    integer :: file, head, i, at, blocks, words
+    integer :: file, head, i, at, b, blocks, words
     blocks = blocks_of(count)
     words = words_of(count)
     head = head_place(count)
-    do i = entry_place(min(count, first_entry(1)) - 1) + entry_size + 1, entry_place(first_entry(1))
-      if (count > first_entry(1)) t%content(i) = achar(0)
+    do b = 1, blocks - 1               ! what is left at the end of a block
+      do i = entry_place(first_entry(b) - 1) + entry_size + 1, entry_place(first_entry(b))
+        t%content(i) = achar(0)
+      end do
     end do
     do i = head + 1, file_size(count)
       t%content(i) = achar(0)

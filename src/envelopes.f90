@@ -9,11 +9,12 @@ module envelopes
   implicit none
   private
   public :: envelope, block_size, header_size, tag_size, unit, largest_content, seal_envelope, open_header, open_block
-  public :: block_of, first_of_block, size_of_block, stored_size, authenticate
+  public :: in_first, in_others, block_of, first_of_block, size_of_block, stored_size, authenticate
   public :: kind_pack, kind_index, kind_change, kind_start, kind_key, kind_list, kind_packs
 
-  integer, parameter :: block_size = 65536, header_size = 128, tag_size = 16, unit = 4096
-  integer, parameter :: in_first = 65392, in_others = 65520, largest_content = 67092352
+  integer, parameter :: block_size = 8192, header_size = 128, tag_size = 16, unit = 4096
+  integer, parameter :: in_others = block_size - tag_size, in_first = in_others - header_size     ! content of a block
+  integer, parameter :: largest_content = 67108864/block_size*in_others - header_size              ! fills a region
   integer, parameter :: kind_pack = 1, kind_index = 2, kind_change = 3, kind_start = 4, kind_key = 5
   integer, parameter :: kind_list = 6, kind_packs = 7
 

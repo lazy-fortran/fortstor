@@ -19,6 +19,7 @@ module store
                     waiting, waiting_count, logged_waiting, content, largest_pack, values_index, is_large, may_write, &
                     logged_limit, new_packs, new_pack
   use marks, only: marks_index, is_marking, end_marks
+  use nodes, only: open_nodes
   use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, next_in_map, inline, entry_size, put_map_entry
   use names, only: name, name_count, name_length, enter_name, forget_removed
   use key_pages, only: write_keys, clear_keys, open_keys, by_password, without_key
@@ -348,6 +349,7 @@ contains
     call open_regions()
     call open_blocks()
     call open_values()
+    call open_nodes()
     call open_packs(int(min(16777216_int64, 20000 + disk_bytes()/1048576)))
     call end_marks()
     list_room = 16 + saved_size(values_index) + 72*values_index%file_limit + page_entry*page_limit

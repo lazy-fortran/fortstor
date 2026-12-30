@@ -10,12 +10,12 @@ module blocks
   public :: open_blocks, forget_blocks, forget_place, set_domain_key, domain_key, read_part, read_header, read_envelope, &
             chunk_size, read_chunk, keep_chunk
 
-  integer, parameter :: slot_count = 1024, run_limit = 16, envelope_slots = 256
+  integer, parameter :: slot_count = 67108864/block_size, run_limit = 1048576/block_size, envelope_slots = 256
   integer, parameter :: chunk_size = block_size      ! of a frame that was expanded, see frames.f90
-  integer(int64), parameter :: chunk_limit = 128     ! chunks of a frame
+  integer(int64), parameter :: chunk_limit = 8388608/block_size         ! more than the chunks of a frame
   character(len=1) :: domain_key(32)
   character(len=1), allocatable :: cached(:)         ! slot_count blocks
-  integer(int64) :: cached_block(slot_count)         ! address of the block in the slot, -1: none, below it: see chunk_key
+  integer(int64), allocatable :: cached_block(:)     ! address of the block in the slot, -1: none, below it: see chunk_key
   character(len=1), allocatable :: raw(:)            ! a run of blocks as they come from the disk
   type(envelope), allocatable :: e(:)                ! those that were read last
   integer(int64) :: e_address(envelope_slots)        ! -1: none
@@ -24,7 +24,10 @@ module blocks
 contains
 
   subroutine open_blocks()
-    if (.not. allocated(cached)) allocate (cached(slot_count*block_size), raw((run_limit + 1)*block_size), e(envelope_slots))
+    if (.not. allocated(cached)) then
+      allocate (cached(slot_count*block_size), cached_block(slot_count))
+      allocate (raw((run_limit + 1)*block_size), e(envelope_slots))
+    end if
     call forget_blocks()
   end subroutine open_blocks
 
@@ -78,7 +81,7 @@ contains
     integer(int64), intent(in) :: address
     integer, intent(in) :: c
     integer :: r
-    r = int(mod(mod(address/8, 1021_int64) + c, int(slot_count, int64))) + 1
+    r = int(mod(mod(address/8, slot_count - 3_int64) + c, int(slot_count, int64))) + 1
   end function chunk_slot
 
   subroutine read_chunk(address, c, at, bytes, is_known)         ! from the place at on

@@ -1,5 +1,5 @@
 ! Writes made-up contents into an open store, each under an address of 80 letters in a layered map, or checks them:
-! fortstor-stress FILE GIB write|check COUNT [LENGTH [CHANGE]]
+! fortstor-stress FILE GIB write|check|read|missing COUNT [LENGTH [CHANGE]]
 ! With FORTSTOR_URL, FORTSTOR_BUCKET, FORTSTOR_REGION, FORTSTOR_KEY, FORTSTOR_SECRET, FORTSTOR_PREFIX and FORTSTOR_LOCAL_MIB in the
 ! environment everything lies in a bucket, and the file holds a limited part.
 ! May be killed at any moment. Afterwards everything up to the number that the name count leads to has to be there.
@@ -51,6 +51,8 @@ program stress
     '  index entries: ', entry_count(values_index), '  packs: ', pack_count, '  layers: ', addresses%count
   if (what == 'write') call write_more()
   if (what == 'check') call check_some()
+  if (what == 'read') call read_some(.false.)
+  if (what == 'missing') call read_some(.true.)
   is_done = .true.
   if (what == 'write') call upload_disk(is_done)
   if (.not. is_done) error stop 'the upload fails'
@@ -203,6 +205,29 @@ contains
     print '(a, f9.1, a, f9.1, a, f7.3)', 'written in s: ', real(ticks - begin, real64)/rate, '  us each: ', &
       1d6*real(ticks - begin, real64)/rate/count, '  longest change in s: ', real(worst, real64)/rate
   end subroutine write_more
+
+  subroutine read_some(is_missing)     ! count of them at random by their addresses, or addresses that are not there
+    logical, intent(in) :: is_missing
+    integer :: n, kind, rest_length
+    integer(int64) :: x
+    x = 88172645463325252_int64 + count
+    call system_clock(begin)
+    do k = 1, int(count)
+      call turn(x)
+      i = 1 + mod(ishft(x, -1), max(1_int64, last))
+      if (is_missing) i = i + 1000000000
+      call make_content(i, n)
+      call find_in_layers(addresses, b(1:address_length), kind, rest, rest_length, is_done)
+      if (.not. is_done .or. (kind == hashed .eqv. is_missing)) error stop 'an address'
+      if (is_missing) cycle
+      hash = rest(1:32)
+      call read_value(hash, 0_int64, c(1:n), is_done)
+      if (.not. is_done) error stop 'a content cannot be read'
+      if (.not. are_equal(b(1:n), c(1:n))) error stop 'a content has other bytes'
+    end do
+    call system_clock(ticks)
+    print '(3a, f9.1)', trim(what), ', us each: ', '', 1d6*real(ticks - begin, real64)/rate/max(1_int64, count)
+  end subroutine read_some
 
   subroutine check_some()              ! count of them at random, and the last ones
     integer :: n, kind, rest_length

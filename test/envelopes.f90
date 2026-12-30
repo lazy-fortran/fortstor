@@ -7,8 +7,8 @@ program test_envelopes
                        kind_pack, kind_index
   use checks, only: check, note
   implicit none
-  integer, parameter :: sizes(8) = [0, 1, 65391, 65392, 65393, 130912, 130913, 300000]
-  character(len=1) :: key(32), salt(32), content(300000), stored(331776)
+  integer, parameter :: sizes(8) = [0, 1, 8047, 8048, 8049, 16224, 16225, 300000]
+  character(len=1) :: key(32), salt(32), content(300000), stored(303104)
   type(hash_state) :: h
   character(len=64) :: digits
   integer :: i, n
@@ -18,11 +18,11 @@ program test_envelopes
   do i = 1, size(content)
     content(i) = achar(content_at(i - 1))
   end do
-  call compare_all('0230008f6f89a7a81c12b68468da5ebf66022158fae958bd21a0bcd086b68c63')
+  call compare_all('a2794a5f330fc905d89c28adc06fdf33c2a67e118f82b75437eb11ced5fcef48')
   do i = 1, 32
     key(i) = achar(0)
   end do
-  call compare_all('e24a38a17c404aff642ad3f62ec1be877a79adf37dcc3d797645b47567d2c076')
+  call compare_all('9869ac2b755d5e38f42f968a6a327bf71133fc80bbd326459f33bfca5452051f')
   call note('envelopes are right')
 
 contains
@@ -65,7 +65,7 @@ contains
     call check(is_valid, 'header is accepted')
     call check(again%size == length, 'size')
     do b = 0, block_of(max(0, length - 1))
-      at = max(128, 65536*b)
+      at = max(128, 8192*b)
       first = first_of_block(b)
       n = size_of_block(again, b)
       call open_block(again, b + 1, stored(at + 1:at + n + 16), is_valid)

@@ -2,9 +2,10 @@
 ! alone, so equal maps are the same value. See FORMAT.md. Any number of maps can be made and read at the same time.
 module maps
   use, intrinsic :: iso_fortran_env, only: int64
-  use byte_numbers, only: number_at, put_number, get_hash, copy_part, are_equal, order_of
+  use byte_numbers, only: number_at, put_number, get_hash, copy_part, order_of
   use writing, only: trouble
-  use values, only: put_node, value_size, read_value
+  use values, only: put_node
+  use nodes, only: kept, take_node, leave_node
   use marks, only: mark_node
   implicit none
   private
@@ -30,9 +31,9 @@ module maps
     character(len=1) :: key(key_limit), rest(rest_limit)
     integer :: key_length, rest_length
     integer :: kind                    ! -1: there is none
-    character(len=1), allocatable :: node(:)         ! one for each level
-    character(len=1) :: hash(32*level_limit)
-    integer :: length(level_limit)     ! 0: this level holds no node
+    character(len=1) :: hash(32*level_limit)         ! of the present node on each level
+    integer :: node(level_limit)       ! its place in kept
+    integer(int64) :: stamp(level_limit)             ! if kept has another one there, the node had to go
     integer :: at(level_limit), left(level_limit), depth
   end type map_reader
 
@@ -156,96 +157,128 @@ contains
     type(map_reader), intent(inout) :: r
     character(len=1), intent(in) :: hash(:)
     logical, intent(out) :: is_done
-    integer :: i
-    if (.not. allocated(r%node)) then
-      allocate (r%node(level_limit*node_room))
-      do i = 1, level_limit
-        r%length(i) = 0
-      end do
-    end if
     r%depth = 0
     r%kind = -1
-    call go_down(r, hash, is_done)
+    call go_down(r, hash, .false., is_done)
   end subroutine open_map
 
   subroutine open_map_at(r, hash, key, is_done)      ! next_in_map then gives the first entry whose key is not before this one
     type(map_reader), intent(inout) :: r
     character(len=1), intent(in) :: hash(:), key(:)
     logical, intent(out) :: is_done
-    integer :: before
-    call open_map(r, hash, is_done)
+    integer :: kind
+    r%depth = 0
+    r%kind = -1
+    call go_down(r, hash, .true., is_done)
     do while (is_done)
-      if (r%left(r%depth) == 0) return
-      before = r%at(r%depth)
+      call go_to(r, key, kind, is_done)
+      if (kind /= below .or. .not. is_done) return
       call take_entry(r, is_done)
-      if (.not. is_done) return
-      if (order_of(r%key(1:r%key_length), key) < 0) cycle
-      if (r%kind /= below) then        ! next_in_map takes it again
-        r%at(r%depth) = before
-        r%left(r%depth) = r%left(r%depth) + 1
-        return
-      end if
-      call go_below(r, is_done)
+      if (is_done) call go_below(r, .true., is_done)
     end do
   end subroutine open_map_at
 
-  subroutine go_down(r, hash, is_done) ! the node may be there from the last search
+  subroutine go_down(r, hash, is_search, is_done)
     type(map_reader), intent(inout) :: r
     character(len=1), intent(in) :: hash(:)
+    logical, intent(in) :: is_search
     logical, intent(out) :: is_done
-    integer :: base, d
-    integer(int64) :: length
+    integer :: d
     d = r%depth + 1
     is_done = d <= level_limit
     if (.not. is_done) return
     call mark_node(hash)               ! for cleaning.f90
-    base = r%depth*node_room
-    if (r%length(d) > 0) is_done = are_equal(r%hash(32*d - 31:32*d), hash)
-    if (r%length(d) == 0 .or. .not. is_done) then
-      r%length(d) = 0
-      length = value_size(hash)
-      is_done = length >= 16 .and. length <= node_room
-      if (is_done) call read_value(hash, 0_int64, r%node(base + 1:base + int(length)), is_done)
-      if (.not. is_done) return
-      r%length(d) = int(length)
-      call copy_part(hash, 1, r%hash, 32*d - 31, 32)
-    end if
+    call take_node(hash, is_search, r%node(d), is_done)
+    if (.not. is_done) return
+    call copy_part(hash, 1, r%hash, 32*d - 31, 32)
+    r%stamp(d) = kept(r%node(d))%stamp
     r%depth = d
     r%at(d) = 16
-    r%left(d) = int(iand(number_at(r%node, base + 9), 1048575_int64))
+    r%left(d) = int(iand(number_at(kept(r%node(d))%content, 9), 1048575_int64))
   end subroutine go_down
 
-  subroutine go_below(r, is_done)      ! into the node that the present entry names
+  subroutine go_up(r)
     type(map_reader), intent(inout) :: r
+    call leave_node(r%node(r%depth), r%stamp(r%depth))
+    r%depth = r%depth - 1
+  end subroutine go_up
+
+  subroutine go_below(r, is_search, is_done)         ! into the node that the present entry names
+    type(map_reader), intent(inout) :: r
+    logical, intent(in) :: is_search
     logical, intent(out) :: is_done
     character(len=1) :: hash(32)
     is_done = r%rest_length == 40
     if (.not. is_done) return
     call copy_part(r%rest, 1, hash, 1, 32)
-    call go_down(r, hash, is_done)
+    call go_down(r, hash, is_search, is_done)
   end subroutine go_below
 
-  subroutine take_entry(r, is_done)    ! the next one of the present node
+  subroutine see_entry(r, n, at, key_length, rest_length, kind, is_done)   ! the next one of the present node, in kept(n) behind at
     type(map_reader), intent(inout) :: r
+    integer, intent(out) :: n, at, key_length, rest_length, kind
     logical, intent(out) :: is_done
-    integer :: d, at
+    integer :: d
     integer(int64) :: head
     d = r%depth
-    at = (d - 1)*node_room + r%at(d)
-    is_done = r%at(d) + 16 <= r%length(d)
+    key_length = 0
+    rest_length = 0
+    kind = -1
+    at = 0
+    if (kept(r%node(d))%stamp /= r%stamp(d)) then
+      call take_node(r%hash(32*d - 31:32*d), .false., n, is_done)
+      if (.not. is_done) return
+      r%node(d) = n
+      r%stamp(d) = kept(n)%stamp
+    end if
+    n = r%node(d)
+    at = r%at(d)
+    is_done = at + 16 <= kept(n)%length
     if (.not. is_done) return
-    head = number_at(r%node, at + 1)
-    r%key_length = int(iand(head, 65535_int64))
-    r%kind = int(ishft(head, -32))
-    r%rest_length = int(iand(number_at(r%node, at + 9), 65535_int64))
-    is_done = r%key_length <= key_limit .and. r%rest_length <= rest_limit .and. r%kind >= 0 .and. r%kind <= below &
-      .and. r%at(d) + 16 + r%key_length + r%rest_length <= r%length(d)
+    head = number_at(kept(n)%content, at + 1)
+    key_length = int(iand(head, 65535_int64))
+    kind = int(ishft(head, -32))
+    rest_length = int(iand(number_at(kept(n)%content, at + 9), 65535_int64))
+    is_done = key_length <= key_limit .and. rest_length <= rest_limit .and. kind >= 0 .and. kind <= below &
+      .and. at + 16 + key_length + rest_length <= kept(n)%length
+  end subroutine see_entry
+
+  subroutine pass_entry(r, length)
+    type(map_reader), intent(inout) :: r
+    integer, intent(in) :: length      ! of its key and rest
+    r%at(r%depth) = r%at(r%depth) + 16 + length
+    r%left(r%depth) = r%left(r%depth) - 1
+  end subroutine pass_entry
+
+  subroutine take_entry(r, is_done)
+    type(map_reader), intent(inout) :: r
+    logical, intent(out) :: is_done
+    integer :: n, at, key_length, rest_length, kind
+    call see_entry(r, n, at, key_length, rest_length, kind, is_done)
     if (.not. is_done) return
-    call copy_part(r%node, at + 17, r%key, 1, r%key_length)
-    call copy_part(r%node, at + 17 + r%key_length, r%rest, 1, r%rest_length)
-    r%at(d) = r%at(d) + 16 + r%key_length + r%rest_length
-    r%left(d) = r%left(d) - 1
+    r%key_length = key_length
+    r%rest_length = rest_length
+    r%kind = kind
+    call copy_part(kept(n)%content, at + 17, r%key, 1, key_length)
+    call copy_part(kept(n)%content, at + 17 + key_length, r%rest, 1, rest_length)
+    call pass_entry(r, key_length + rest_length)
   end subroutine take_entry
+
+  subroutine go_to(r, key, kind, is_done)            ! the first entry of the present node whose key is not before this one
+    type(map_reader), intent(inout) :: r
+    character(len=1), intent(in) :: key(:)
+    integer, intent(out) :: kind       ! -1: there is none
+    logical, intent(out) :: is_done
+    integer :: n, at, key_length, rest_length
+    is_done = .true.
+    do while (r%left(r%depth) > 0)
+      call see_entry(r, n, at, key_length, rest_length, kind, is_done)
+      if (.not. is_done) return
+      if (order_of(kept(n)%content(at + 17:at + 16 + key_length), key) >= 0) return
+      call pass_entry(r, key_length + rest_length)
+    end do
+    kind = -1
+  end subroutine go_to
 
   subroutine next_in_map(r, is_done)   ! kind is -1 at the end
     type(map_reader), intent(inout) :: r
@@ -254,7 +287,7 @@ contains
     do
       do while (r%depth > 0)
         if (r%left(r%depth) > 0) exit
-        r%depth = r%depth - 1
+        call go_up(r)
       end do
       r%kind = -1
       r%key_length = 0
@@ -262,7 +295,7 @@ contains
       if (r%depth == 0) return
       call take_entry(r, is_done)
       if (.not. is_done .or. r%kind /= below) return
-      call go_below(r, is_done)
+      call go_below(r, .false., is_done)
       if (.not. is_done) return
     end do
   end subroutine next_in_map

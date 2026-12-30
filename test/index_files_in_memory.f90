@@ -6,7 +6,7 @@ module index_files
   private
   public :: index_block, index_first, write_index_file, read_index_block, open_places, keep_place, free_others, damage_place, &
             repair_places, writes_left, files_written
-  integer, parameter :: index_block = 65520, index_first = 65392
+  integer, parameter :: index_block = 8176, index_first = 8048
   character(len=1), allocatable :: bytes(:)
   integer, allocatable :: state(:)     ! 0 free, 1 written, 2 to be kept
   integer, allocatable :: damaged(:)   ! block, -1: none
