@@ -11,7 +11,7 @@ auto-tests = false
 [dependencies]
 fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "fc88cbc5a3b66dc4f01b0e8830505efe02612afb" }
 fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "594f94881c50ec40ad56361951911e97b304f6cc" }
-fortweb = { git = "https://github.com/lazy-fortran/fortweb.git", rev = "5b906ad3581ed4cb4f2c2b8b072a7def39f27cc1" }
+fortweb = { git = "https://github.com/lazy-fortran/fortweb.git", rev = "abe03ebd27591325f659521e19ff5b8509d2defd" }
 
 [[executable]]
 name = "fortstor-stress"
