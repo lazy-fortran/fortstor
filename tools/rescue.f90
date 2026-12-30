@@ -109,7 +109,7 @@ contains
     read (*, '(a)', iostat=status) line
     call execute_command_line('stty echo 2>/dev/null', exitstat=i)
     if (status /= 0) line = ' '
-    length = len_trim(line)
+    length = max(1, len_trim(line))    ! a new store of FortOS has one space until somebody chooses a password
     do i = 1, length
       secret(i) = line(i:i)
     end do

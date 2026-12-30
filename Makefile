@@ -27,6 +27,7 @@ $(FFC)/Makefile:
 	touch $@
 # Where fortseed lies there, with the starter and the assembler A2
 build/ffc.mk: $(FFC)/Makefile Makefile
+	@mkdir -p $(@D)
 	+$(MAKE) -C $(FFC) --no-print-directory -s build/compiler/f1 > /dev/null
 	echo "SEED := $$(echo $(FFC)/build/fortseed-*)" > $@
 include build/ffc.mk
