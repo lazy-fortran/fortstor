@@ -7,19 +7,22 @@ program test_store
   use writing, only: trouble, write_envelope, change_number
   use packs, only: p, pack_count
   use values, only: put_value, start_value, add_to_value, end_value, read_value, value_size, value_place, find_value, has_value, &
-                    kind_pieces, open_pack_table
+                    kind_pieces, open_pack_table, values_index
   use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, inline, hashed, key_limit, rest_limit
-  use key_pages, only: by_password, by_recovery, by_key, make_recovery_key, memory_blocks
+  use key_pages, only: by_password, by_recovery, by_key, without_key, make_recovery_key, memory_blocks
   use envelopes, only: kind_pack, kind_index
   use blocks, only: domain_key, read_part
   use names, only: set_name, remove_name, find_name, name_at, names_value, names_map, names_folder
   use store, only: make_store, open_store, commit, sum_up
   use recovery, only: recover_store
   use cleaning, only: clean, restart
-  use regions, only: free_regions, room_left, region_size, take_region, continue_behind, for_packs, for_index
+  use regions, only: free_regions, room_left, region_size, take_region, continue_behind, for_packs, for_index, &
+                     region_of, is_being_written
   use checks, only: check, note
   implicit none
   integer, parameter :: names = 12
+  logical, parameter :: is_open = .false.            ! the Makefile makes a second test from this one, with an open store
+  integer :: usual                     ! way to open the store
   character(len=1) :: password(9), recovery(32), key(32), no_hash(1)
   character(len=9), parameter :: word = 'open says'
   integer :: seed(names), proposed(names)            ! 0: the name does not exist. The content follows from the seed
@@ -40,23 +43,17 @@ program test_store
   end do
   memory_blocks = 64
   call make_recovery_key(recovery)
-  call make_store(password, 9, recovery, time, is_done)
+  usual = by_password
+  if (is_open) usual = without_key
+  call make_store(by_password, password, 0, recovery, time, is_done)
+  call check(.not. is_done, 'an empty password makes no store')
+  call make_store(usual, password, 9, recovery, time, is_done)
   call check(is_done, 'a new store')
   do i = 1, names
     seed(i) = 0
   end do
-  call open_again(by_password)
-  call copy_part(domain_key, 1, key, 1, 32)
-  call open_again(by_recovery)
-  call open_again(by_key)
-  key(32) = achar(ieor(ichar(key(32)), 1))
-  call open_store(by_key, key, 32, is_right, is_done)
-  call check(.not. is_done, 'a wrong key opens nothing')
-  password(1) = 'O'
-  call open_store(by_password, password, 9, is_right, is_done)
-  call check(.not. is_right, 'a wrong password is refused')
-  password(1) = 'o'
-  call open_again(by_password)
+  call open_again(usual)
+  if (.not. is_open) call open_with_keys()
   call note('  password and recovery key')
   call compare_large()
   call note('  large values')
@@ -68,7 +65,7 @@ program test_store
     call change_some()
     if (mod(turn, 7) == 0) call sum_up(time, is_done)
     if (mod(turn, 7) == 0) call check(is_done, 'start record')
-    if (mod(turn, 5) == 0) call open_again(by_password)
+    if (mod(turn, 5) == 0) call open_again(usual)
     if (mod(turn, 2) == 0) call interrupt()
     if (mod(turn, 9) == 0) call clean_up(.true.)
   end do
@@ -94,6 +91,20 @@ program test_store
   call note('store is right')
 
 contains
+
+  subroutine open_with_keys()
+    call copy_part(domain_key, 1, key, 1, 32)
+    call open_again(by_recovery)
+    call open_again(by_key)
+    key(32) = achar(ieor(ichar(key(32)), 1))
+    call open_store(by_key, key, 32, is_right, is_done)
+    call check(.not. is_done, 'a wrong key opens nothing')
+    password(1) = 'O'
+    call open_store(by_password, password, 9, is_right, is_done)
+    call check(.not. is_right, 'a wrong password is refused')
+    password(1) = 'o'
+    call open_again(by_password)
+  end subroutine open_with_keys
 
   function length_of(s) result(r)      ! small ones, some of several KiB, few above 1 MiB
     integer, intent(in) :: s
@@ -164,7 +175,7 @@ contains
   subroutine open_again(kind)
     integer, intent(in) :: kind
     writes_left = 0                    ! opening only reads, because it does not know yet what is free
-    if (kind == by_password) call open_store(kind, password, 9, is_right, is_done)
+    if (kind == by_password .or. kind == without_key) call open_store(kind, password, 9, is_right, is_done)
     if (kind == by_recovery) call open_store(kind, recovery, 32, is_right, is_done)
     if (kind == by_key) call open_store(kind, key, 32, is_right, is_done)
     writes_left = -1
@@ -231,7 +242,7 @@ contains
     i = random(2)
     if (is_confirmed .and. i == 0) call sum_up(time, is_done)
     call cut_power(random(3)*50)
-    call open_store(by_password, password, 9, is_right, is_done)
+    call open_store(usual, password, 9, is_right, is_done)
     call check(is_right .and. is_done, 'the store opens after a power cut')
     if (is_confirmed) call check(change_number > before .or. .not. is_different(), 'a confirmed change is there')
     if (change_number > before) then
@@ -268,13 +279,13 @@ contains
     if (is_done .and. free_regions > before) freed = freed + 1
     if (.not. is_done) then
       call cut_power(50)
-      call open_again(by_password)
+      call open_again(usual)
     end if
     writes_left = -1
     call compare('content after cleaning')
     if (.not. is_done) return
     before = free_regions
-    call open_again(by_password)
+    call open_again(usual)
     call check(free_regions == before, 'the same regions are free after opening')
     do i = 1, pack_count               ! none that was dropped
       if (p(i)%address > 0) call open_pack_table(i, count, at, written, is_done)
@@ -319,7 +330,7 @@ contains
       end do
       call compare_folder(hash)
       call compare('content after cleaning with folders')
-      call open_again(by_password)
+      call open_again(usual)
       call compare_folder(hash)
     end do
     call check(dropped >= 3000, 'the index forgets dropped values')
@@ -370,7 +381,7 @@ contains
       call change_names()
     end do
     call damage_log()
-    call open_store(by_password, password, 9, is_right, is_done)
+    call open_store(usual, password, 9, is_right, is_done)
     call check(is_right .and. .not. is_done, 'a damaged log is noticed')
   end subroutine lose_change
 
@@ -399,24 +410,24 @@ contains
       call commit(time, is_done)
       call check(is_done .eqv. turn == 2, 'a change with many values')
       call cut_power(50)
-      call open_again(by_password)
+      call open_again(usual)
       call check((find_name(text) > 0) .eqv. turn == 2, 'a large change is there or not')
       if (turn == 1) cycle
       call wipe(int(random(2)*region_size), 4096)
-      call open_again(by_password)
+      call open_again(usual)
       call check(find_name(text) > 0, 'a large change without one of the start records')
     end do
     call clean_up(.false.)
-    call open_again(by_password)
+    call open_again(usual)
     call compare_many(root, count)
     call leave_room()
     call wipe(0, 4096)
     call wipe(67108864, 4096)
-    call recover_store(by_password, password, 9, is_right, is_done)
+    call recover_store(usual, password, 9, is_right, is_done)
     call check(is_right .and. is_done, 'recovery with many values')
     call restart(time, is_done)
     call check(is_done, 'the store goes on with many values')
-    call open_again(by_password)
+    call open_again(usual)
     call compare_many(root, count)
     call remove_name(text)
     time = time + 1
@@ -459,7 +470,7 @@ contains
 
   ! What only the older start record needs stays until there are two newer ones. Here each one gets a region of its own
   subroutine lose_start()
-    integer :: turn, rounds, before, i
+    integer :: turn, rounds, i, j
     logical :: is_done
     rounds = 2
     if (can_seal() == 1) rounds = 8
@@ -472,12 +483,12 @@ contains
         call check(is_done, 'start record in a new region')
       end do
       if (mod(turn, 4) < 2) then       ! opening tells what the older one needs as well
-        call open_again(by_password)
+        call open_again(usual)
         if (can_seal() == 1) call waste(80)
       end if
       call change_names()
       call wipe(int(mod(turn, 2)*region_size), 4096)
-      call open_again(by_password)
+      call open_again(usual)
       call sum_up(time, is_done)       ! both are there again
       call change_names()
       call sum_up(time, is_done)
@@ -490,9 +501,12 @@ contains
       call sum_up(time, is_done)
       call check(is_done, 'start record after start record')
     end do
-    before = free_regions
     call clean_up(.false.)
-    call check(free_regions > before, 'cleaning moves index files')
+    do i = 1, size(values_index%r)     ! they need little room, so all of them move to the present region
+      do j = values_index%r(i)%first, values_index%r(i)%first + values_index%r(i)%count - 1
+        call check(is_being_written(region_of(values_index%f(values_index%list(j))%address) + 1), 'cleaning moves index files')
+      end do
+    end do
   end subroutine lose_start
 
   subroutine fail_quietly()            ! cleaning notices before the state before it is lost
@@ -510,7 +524,7 @@ contains
       call clean(no_hash, 0, time, is_done)
       call check(.not. is_done .or. damaged_kind > 0, 'cleaning notices what the disk did wrong')
       damaged_kind = 0
-      call open_again(by_password)
+      call open_again(usual)
       call clean_up(.false.)           ! which reads all
     end do
   end subroutine fail_quietly
@@ -527,15 +541,15 @@ contains
       if (round == 2) call sum_up(time, is_done)
       call wipe(0, 4096)
       call wipe(67108864, 4096)
-      call open_store(by_password, password, 9, is_right, is_done)
+      call open_store(usual, password, 9, is_right, is_done)
       call check(is_right .and. .not. is_done, 'without start records the store does not open')
-      call recover_store(by_password, password, 9, is_right, is_done)
+      call recover_store(usual, password, 9, is_right, is_done)
       call check(is_right .and. is_done, 'recovery finds names')
       call compare('content after recovery')
       time = time + 1
       call restart(time, is_done)
       call check(is_done, 'the store goes on after recovery')
-      call open_again(by_password)
+      call open_again(usual)
       call change_names()
     end do
   end subroutine recover
@@ -560,7 +574,7 @@ contains
         call commit(time, is_done)
         call check(is_done, 'one of many small changes')
       end do
-      call open_again(by_password)
+      call open_again(usual)
       do i = 1, count
         text(2) = achar(32 + i)
         call name_at(find_name(text), found, found_length, kind, hash, at)
@@ -589,7 +603,7 @@ contains
     writes_left = 2
     call commit(time, is_done)
     call cut_power(-1)
-    call open_again(by_password)
+    call open_again(usual)
   end subroutine reorder
 
   function is_different() result(r)

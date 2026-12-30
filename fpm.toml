@@ -1,0 +1,17 @@
+name = "fortstor"
+version = "0.1.0"
+license = "MIT"
+author = "Christopher Albert"
+description = "A store of values found by their hash, with names that change together or not at all"
+
+[build]
+auto-executables = false
+auto-tests = false
+
+[dependencies]
+fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "71d883d92be0ac5db6ecdef04b25128ebfe08c04" }
+
+[[executable]]
+name = "fortstor-stress"
+source-dir = "app"
+main = "stress.f90"

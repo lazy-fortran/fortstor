@@ -7,7 +7,7 @@ program test_folders
   use writing, only: trouble
   use values, only: put_value
   use maps, only: start_map, end_map
-  use key_pages, only: memory_blocks
+  use key_pages, only: memory_blocks, by_password
   use store, only: make_store
   use folders, only: entry, read_entry, add_entry, find_entry, change_entry, is_folder, is_file, is_link, is_valid_path
   use states, only: find_state, find_files, save_files, keep_state, can_be_kept, forget_states, shorten_history
@@ -26,7 +26,7 @@ program test_folders
   end do
   memory_blocks = 64
   call open_disk(536870912)
-  call make_store(password, 4, recovery, 5_int64, is_done)
+  call make_store(by_password, password, 4, recovery, 5_int64, is_done)
   call check(is_done, 'store')
   call check_paths()
   do k = 1, 3
