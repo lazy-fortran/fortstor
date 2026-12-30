@@ -38,11 +38,11 @@ ENVELOPES := src/byte_numbers.f90 $(GCM) src/envelopes.f90
 $(B)/argon2.f90: $(FROM_FORTOS) src/byte_numbers.f90 src/processor_ffi.f90 src/argon2.f90 test/checks.f90 test/argon2.f90
 $(B)/envelopes.f90: $(FROM_FORTOS) $(ENVELOPES) test/checks.f90 test/envelopes.f90
 $(B)/sorted_runs.f90: $(FROM_FORTOS) src/byte_numbers.f90 test/index_files_in_memory.f90 src/sorted_runs.f90 src/merges.f90 test/checks.f90 test/sorted_runs.f90
-LIBRARY := $(addprefix src/,regions.f90 blocks.f90 writing.f90 packs.f90 index_files.f90 sorted_runs.f90 merges.f90 values.f90 marks.f90 maps.f90 \
+LIBRARY := $(addprefix src/,regions.f90 blocks.f90 writing.f90 packs.f90 frames.f90 index_files.f90 sorted_runs.f90 merges.f90 values.f90 marks.f90 maps.f90 \
 	argon2.f90 key_pages.f90 names.f90 store.f90 recovery.f90 cleaning.f90 folders.f90 states.f90)
-$(B)/store.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/store.f90
-$(B)/folders.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/folders.f90
-$(B)/image.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/image.f90
+$(B)/store.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/store.f90
+$(B)/folders.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/folders.f90
+$(B)/image.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 fortos/no_compression.f90 $(LIBRARY) test/checks.f90 test/image.f90
 # The same store without encryption
 $(B)/open_store.f90: $(B)/store.f90
 	sed 's/is_open = .false./is_open = .true./' $< > $@
@@ -55,7 +55,7 @@ $(B)/%.a2: $(B)/%.f90 $(CHAIN)/f1
 
 # For Linux: copies the files of a damaged store to a folder
 rescue: build/rescue
-build/rescue: $(FROM_FORTOS) $(ENVELOPES) tools/file_disk.f90 $(LIBRARY) tools/rescue.f90 src/processor_none.f90 test/host.f90
+build/rescue: $(FROM_FORTOS) $(ENVELOPES) tools/file_disk.f90 fortos/no_compression.f90 $(LIBRARY) tools/rescue.f90 src/processor_none.f90 test/host.f90
 	@mkdir -p $@-files
 	gfortran -std=f2018 -Wall -Wextra -Werror -Wno-integer-division -Wno-unused-function -O2 -J $@-files -o $@ $^ $(FORTOS)/tests/host/hashing.f90 $(FORTOS)/tests/host/bytes.f90
 

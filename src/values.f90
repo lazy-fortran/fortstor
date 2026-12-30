@@ -8,6 +8,7 @@ module values
   use envelopes, only: kind_pack
   use regions, only: for_packs
   use packs, only: p, add_pack, read_pack
+  use frames, only: frame_size, put_frame, read_frame
   use writing, only: write_envelope, trouble, trouble_full, trouble_damage, change_number
   use sorted_runs, only: index_table, make_index_table, clear_index_table, add_entry, find_entry, is_index_full, &
                          double_memory
@@ -23,9 +24,10 @@ module values
 
   integer, parameter :: kind_bytes = 1, kind_pieces = 2
   integer, parameter :: largest_record = 1048576, least_piece = 262144, largest_piece = 4194304
-  integer, parameter :: pack_room = 8388608          ! content of a pack without its table
-  integer, parameter :: pack_entry = 56, waiting_limit = 65536
-  integer, parameter :: table_end = 16, largest_pack = pack_room + waiting_limit*pack_entry + table_end
+  integer, parameter :: pack_room = 8388608          ! records of a pack
+  integer, parameter :: pack_entry = 48, waiting_limit = 65536
+  integer, parameter :: table_end = 24, head_room = 65536        ! for the heads of the frames
+  integer, parameter :: largest_pack = pack_room + head_room + waiting_limit*pack_entry + table_end
   ! The log behind a start record tells at most index_memory values, so that opening is quick. Half of it makes a new one due
   integer, parameter :: index_memory = 262144, logged_limit = 131072
   integer, parameter :: new_pack_limit = 1000
@@ -33,19 +35,22 @@ module values
   type :: value_place
     integer :: kind                    ! 0: there is no such value
     integer :: pack                    ! 0: it is among the content in memory
-    integer :: position, size          ! of the record in the content of the pack
+    integer :: frame                   ! its position in the content of the pack
+    integer :: position, size          ! of the record in the frame, or in memory
   end type value_place
 
   type :: waiting_value                ! for a pack
     character(len=1) :: hash(32)
     integer :: kind, position, size
+    integer :: frame, inner            ! position of the frame in the pack, and of the record in it
     integer :: next                    ! with the same slot
   end type waiting_value
   type(waiting_value), allocatable :: waiting(:)
   integer, allocatable :: slot(:)      ! first value with this start of the hash
   integer :: waiting_count = 0, bytes_waiting = 0
   integer :: logged_waiting = 0        ! so many of them stand in the log
-  character(len=1), allocatable :: content(:)        ! of the next pack
+  character(len=1), allocatable :: content(:)        ! records of the next pack
+  character(len=1), allocatable :: packed(:)         ! the pack as it is written
 
   type(index_table) :: values_index
   logical :: is_large = .false.        ! the change that is being made is too large for the log
@@ -78,7 +83,8 @@ contains
     integer :: i, blocks, files
     integer(int64) :: filter
     if (.not. allocated(waiting)) then
-      allocate (waiting(waiting_limit), slot(waiting_limit), content(largest_pack), known_hash(32*known_slots))
+      allocate (waiting(waiting_limit), slot(waiting_limit), content(largest_pack), packed(largest_pack))
+      allocate (known_hash(32*known_slots))
       allocate (piece(largest_piece), rest(largest_piece), list(40*list_limit))
       allocate (part_hash(32*list_slots*list_limit), part_end(list_slots*list_limit))
       blocks = int(min(990_int64, max(16_int64, disk_bytes()/17179869184_int64)))          ! at least 1 MiB in a file
@@ -140,6 +146,22 @@ contains
     r = int(iand(number_at(hash, 25), int(count - 1, int64))) + 1
   end function slot_of
 
+  ! The place of a record in a pack as one number: size in 26 bits, position in the frame / 8 in 13, position of the frame / 8 in 23
+  function place_number(place) result(r)
+    type(value_place), intent(in) :: place
+    integer(int64) :: r
+    r = ior(int(place%size, int64), ishft(int(place%position/8, int64), 26))
+    r = ior(r, ishft(int(place%frame/8, int64), 39))
+  end function place_number
+
+  subroutine set_place(place, number)
+    type(value_place), intent(inout) :: place
+    integer(int64), intent(in) :: number
+    place%size = int(iand(number, 67108863_int64))
+    place%position = 8*int(iand(ishft(number, -26), 8191_int64))
+    place%frame = 8*int(iand(ishft(number, -39), 8388607_int64))
+  end subroutine set_place
+
   subroutine find_value(hash, place, is_done)        ! is_done is false if a damaged index file could know it
     character(len=1), intent(in) :: hash(:)
     type(value_place), intent(out) :: place
@@ -155,6 +177,7 @@ contains
     if (n > 0) then
       place%kind = waiting(n)%kind
       place%pack = 0
+      place%frame = 0
       place%position = waiting(n)%position
       place%size = waiting(n)%size
       return
@@ -165,8 +188,7 @@ contains
     call find_entry(values_index, number_at(hash, 1), number_at(hash, 9), number_at(hash, 17), a, b, is_done)
     place%kind = int(iand(a, 7_int64))
     place%pack = int(ishft(a, -3))
-    place%position = int(iand(b, 4294967295_int64))
-    place%size = int(ishft(b, -32))
+    call set_place(place, b)
     if (place%kind == 0) return
     known(n) = place
     call copy_part(hash, 1, known_hash, 32*n - 31, 32)
@@ -195,7 +217,7 @@ contains
     if (is_index_full(values_index)) call double_memory(values_index)      ! while the store opens
     call add_entry(values_index, number_at(hash, 1), number_at(hash, 9), number_at(hash, 17), &
                    ior(ishft(int(place%pack, int64), 3), int(place%kind, int64)), &
-                   ior(ishft(int(place%size, int64), 32), int(place%position, int64)))
+                   place_number(place))
     n = slot_of(hash, known_slots)
     if (is_same(known_hash, 32*n - 32, hash)) known(n)%kind = 0
   end subroutine enter_place
@@ -212,7 +234,7 @@ contains
     if (place%pack == 0) then
       call copy_part(content, place%position + at + 1, bytes, 1, size(bytes))
     else
-      call read_pack(place%pack, place%position + at, place%position + place%size, bytes, is_done)
+      call read_frame(place%pack, place%frame, place%position + at, place%position + place%size, bytes, is_done)
     end if
   end subroutine read_record
 
@@ -437,26 +459,55 @@ contains
 
   ! ------ Packs
 
+  subroutine put_frames(at)            ! all records that wait, into packed. at: their end
+    integer, intent(out) :: at
+    integer :: i, k, first, start, behind
+    at = 0
+    first = 1
+    do i = 1, waiting_count
+      start = waiting(first)%position
+      behind = waiting(i)%position + (waiting(i)%size + 7)/8*8
+      if (behind - start < frame_size .and. i < waiting_count) cycle
+      do k = first, i
+        waiting(k)%frame = at
+        waiting(k)%inner = waiting(k)%position - start
+      end do
+      call put_frame(content(start + 1:behind), packed, at)
+      first = i + 1
+    end do
+  end subroutine put_frames
+
+  subroutine get_new_place(i, place)   ! of a value that waited
+    integer, intent(in) :: i
+    type(value_place), intent(out) :: place
+    place%kind = waiting(i)%kind
+    place%pack = 0
+    place%frame = waiting(i)%frame
+    place%position = waiting(i)%inner
+    place%size = waiting(i)%size
+  end subroutine get_new_place
+
   subroutine write_pack()              ! with all values that wait
     character(len=1) :: hash(32), check(32)
     type(value_place) :: place
     integer(int64) :: address
     integer :: i, at, n
     if (waiting_count == 0 .or. trouble /= 0) return
+    call put_frames(at)
     do i = 1, waiting_count
-      at = bytes_waiting + (i - 1)*pack_entry
-      call copy_part(waiting(i)%hash, 1, content, at + 1, 32)
-      call put_number(content, at + 33, int(waiting(i)%position, int64))
-      call put_number(content, at + 41, int(waiting(i)%size, int64))
-      call put_number(content, at + 49, int(waiting(i)%kind, int64))
+      call get_new_place(i, place)
+      call copy_part(waiting(i)%hash, 1, packed, at + 1, 32)
+      call put_number(packed, at + 33, int(place%kind, int64))
+      call put_number(packed, at + 41, place_number(place))
+      at = at + pack_entry
     end do
-    at = bytes_waiting + waiting_count*pack_entry
-    call put_number(content, at + 1, change_number)              ! recovery takes the latest of several copies
-    call put_number(content, at + 9, int(waiting_count, int64))
+    call put_number(packed, at + 1, change_number)               ! recovery takes the latest of several copies
+    call put_number(packed, at + 9, int(bytes_waiting, int64))
+    call put_number(packed, at + 17, int(waiting_count, int64))
     address = -1
-    call write_envelope(for_packs, kind_pack, content(1:at + table_end), address, hash, check)
+    call write_envelope(for_packs, kind_pack, packed(1:at + table_end), address, hash, check)
     if (trouble /= 0) return
-    call add_pack(address, at + table_end, hash, n)
+    call add_pack(address, at + table_end, bytes_waiting, hash, n)
     if (n == 0) trouble = trouble_full
     if (n == 0) return
     if (new_packs == new_pack_limit) then
@@ -465,11 +516,9 @@ contains
       new_packs = new_packs + 1
       new_pack(new_packs) = n
     end if
-    place%pack = n
     do i = 1, waiting_count
-      place%kind = waiting(i)%kind
-      place%position = waiting(i)%position
-      place%size = waiting(i)%size
+      call get_new_place(i, place)
+      place%pack = n
       call enter_place(waiting(i)%hash, place)
       if (trouble /= 0) return
     end do
@@ -491,6 +540,10 @@ contains
     if (.not. is_done) return
     written = number_at(line, 1)
     number = number_at(line, 9)
+    is_done = number >= 0 .and. number <= pack_room
+    if (.not. is_done) return
+    p(n)%records = int(number)         ! for a pack that was found without its page
+    number = number_at(line, 17)
     is_done = number >= 0 .and. number <= p(n)%size/pack_entry
     if (.not. is_done) return
     count = int(number)
@@ -504,24 +557,19 @@ contains
     type(value_place), intent(out) :: place
     logical, intent(out) :: is_done
     character(len=1) :: line(pack_entry)
-    integer(int64) :: position, length, kind
+    integer(int64) :: kind
     place%kind = 0
     place%pack = n
+    place%frame = 0
     place%position = 0
     place%size = 0
     call read_pack(n, at, p(n)%size, line, is_done)
     if (.not. is_done) return
     call copy_part(line, 1, hash, 1, 32)
-    position = number_at(line, 33)
-    length = number_at(line, 41)
-    kind = number_at(line, 49)
-    is_done = position >= 0 .and. position <= p(n)%size .and. length >= 0 .and. length <= largest_piece .and. &
-      (kind == kind_bytes .or. kind == kind_pieces)
-    if (is_done) is_done = position + length <= p(n)%size
-    if (.not. is_done) return
-    place%kind = int(kind)
-    place%position = int(position)
-    place%size = int(length)
+    kind = number_at(line, 33)
+    call set_place(place, number_at(line, 41))
+    is_done = (kind == kind_bytes .or. kind == kind_pieces) .and. place%size <= largest_piece .and. place%frame <= p(n)%size
+    if (is_done) place%kind = int(kind)
   end subroutine read_pack_entry
 
   subroutine add_pack_values(n, is_done)             ! by the table at the end of the pack, which holds all values that wait

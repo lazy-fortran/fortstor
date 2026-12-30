@@ -105,7 +105,7 @@ contains
     call read_header(at, kind_pack, e, is_there)
     if (is_there) call hash_envelope(at, e%size, hash, is_there)
     n = 0
-    if (is_there) call add_pack(at, e%size, hash, n)
+    if (is_there) call add_pack(at, e%size, 0, hash, n)
     if (n == 0) return
     call open_pack_table(n, count, at_entry, before, is_there)
     if (is_there) length = stored_size(e%size)

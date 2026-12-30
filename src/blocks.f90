@@ -7,12 +7,15 @@ module blocks
                        size_of_block
   implicit none
   private
-  public :: open_blocks, forget_blocks, forget_place, set_domain_key, domain_key, read_part, read_header, read_envelope
+  public :: open_blocks, forget_blocks, forget_place, set_domain_key, domain_key, read_part, read_header, read_envelope, &
+            chunk_size, read_chunk, keep_chunk
 
   integer, parameter :: slot_count = 1024, run_limit = 16, envelope_slots = 256
+  integer, parameter :: chunk_size = block_size      ! of a frame that was expanded, see frames.f90
+  integer(int64), parameter :: chunk_limit = 128     ! chunks of a frame
   character(len=1) :: domain_key(32)
   character(len=1), allocatable :: cached(:)         ! slot_count blocks
-  integer(int64) :: cached_block(slot_count)         ! address of the block in the slot, -1: none
+  integer(int64) :: cached_block(slot_count)         ! address of the block in the slot, -1: none, below it: see chunk_key
   character(len=1), allocatable :: raw(:)            ! a run of blocks as they come from the disk
   type(envelope), allocatable :: e(:)                ! those that were read last
   integer(int64) :: e_address(envelope_slots)        ! -1: none
@@ -39,8 +42,11 @@ contains
     integer(int64), intent(in) :: address
     integer, intent(in) :: length
     integer :: i
+    integer(int64) :: at
     do i = 1, slot_count
-      if (cached_block(i) >= address .and. cached_block(i) < address + length) cached_block(i) = -1
+      at = cached_block(i)
+      if (at < -1) at = (-2 - at)/chunk_limit*8
+      if (at >= address .and. at < address + length) cached_block(i) = -1
     end do
     do i = 1, envelope_slots
       if (e_address(i) >= address .and. e_address(i) < address + length) e_address(i) = -1
@@ -60,6 +66,41 @@ contains
     integer :: r
     r = int(mod(address/block_size + 7*mod(address/unit, 16_int64), int(slot_count, int64))) + 1
   end function slot_of
+
+  function chunk_key(address, c) result(r)           ! of chunk c, from 0, of the frame that stands there
+    integer(int64), intent(in) :: address
+    integer, intent(in) :: c
+    integer(int64) :: r
+    r = -2 - address/8*chunk_limit - c
+  end function chunk_key
+
+  function chunk_slot(address, c) result(r)
+    integer(int64), intent(in) :: address
+    integer, intent(in) :: c
+    integer :: r
+    r = int(mod(mod(address/8, 1021_int64) + c, int(slot_count, int64))) + 1
+  end function chunk_slot
+
+  subroutine read_chunk(address, c, at, bytes, is_known)         ! from the place at on
+    integer(int64), intent(in) :: address
+    integer, intent(in) :: c, at
+    character(len=1), intent(inout) :: bytes(:)
+    logical, intent(out) :: is_known
+    integer :: slot
+    slot = chunk_slot(address, c)
+    is_known = cached_block(slot) == chunk_key(address, c)
+    if (is_known) call copy_part(cached, (slot - 1)*block_size + at + 1, bytes, 1, size(bytes))
+  end subroutine read_chunk
+
+  subroutine keep_chunk(address, c, bytes)
+    integer(int64), intent(in) :: address
+    integer, intent(in) :: c
+    character(len=1), intent(in) :: bytes(:)
+    integer :: slot
+    slot = chunk_slot(address, c)
+    call copy_part(bytes, 1, cached, (slot - 1)*block_size + 1, size(bytes))
+    cached_block(slot) = chunk_key(address, c)
+  end subroutine keep_chunk
 
   ! Bytes of the content of an envelope from the position on, which counts from 0. More of it, up to the position behind, is likely
   ! to be wanted soon, so it is read at the same time

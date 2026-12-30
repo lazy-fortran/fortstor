@@ -213,22 +213,46 @@ def read_map(root, get):
 
 # Pack and index
 
+FRAME = 32768                 # a frame ends with the record that reaches it
+
+
 def make_pack(records, count):
-    """records: hash -> (kind, bytes). count: number of the last change"""
-    content, table = b"", []
-    for name, (kind, record) in records.items():
-        table.append(name + numbers(len(content), len(record), kind))
-        content = fill(content + record, 8)
-    return content + b"".join(table) + numbers(count, len(table))
+    """records: hash -> (kind, bytes). count: number of the last change. Returns content, number of bytes in frames, hash -> (place, kind).
+    The frames are not compressed, so that the bytes do not depend on a version of Zstandard"""
+    content, frame, places, total = b"", b"", {}, 0
+    for k, (name, (kind, record)) in enumerate(records.items()):
+        places[name] = len(record) | len(frame) // 8 << 26 | len(content) // 8 << 39, kind
+        frame = fill(frame + record, 8)
+        if len(frame) >= FRAME or k == len(records) - 1:
+            content += struct.pack("<II", len(frame), len(frame)) + frame
+            total += len(frame)
+            frame = b""
+    table = b"".join(name + numbers(kind, place) for name, (place, kind) in places.items())
+    return content + table + numbers(count, total, len(places)), total, places
 
 
 def read_table(pack):
-    """hash, position, size, kind of each record"""
+    """hash, place, kind of each record"""
     n = number(pack.read(pack.size - 8, 8), 0)
-    if 56 * n + 16 > pack.size:
+    if 48 * n + 24 > pack.size:
         raise Damaged("table")
-    table = pack.read(pack.size - 16 - 56 * n, 56 * n)
-    return [(table[k:k + 32], *struct.unpack_from("<qqq", table, k + 32)) for k in range(0, 56 * n, 56)]
+    table = pack.read(pack.size - 24 - 48 * n, 48 * n)
+    return [(table[k:k + 32], number(table, k + 40), number(table, k + 32)) for k in range(0, 48 * n, 48)]
+
+
+def read_record(pack, place):
+    size, inner, start = place & (1 << 26) - 1, (place >> 26 & 8191) * 8, (place >> 39) * 8
+    records, stored = struct.unpack("<II", pack.read(start, 8))
+    frame = pack.read(start + 8, stored)
+    if stored != records:
+        from compression import zstd
+        try:
+            frame = zstd.decompress(frame)
+        except zstd.ZstdError as error:
+            raise Damaged("frame") from error
+    if len(frame) != records or inner + size > records:
+        raise Damaged("frame")
+    return frame[inner:inner + size]
 
 
 LINE, IN_FIRST, IN_OTHER, LEVELS, RUNS, WIDTH = 40, 1634, 1638, 12, 9, 4
@@ -255,14 +279,14 @@ def filter_place(name, n):
 
 
 def make_index(entries):
-    """entries: hash -> (number of the pack, position, size, kind). Returns the content of one file and its last hash"""
+    """entries: hash -> (number of the pack, place, kind). Returns the content of one file and its last hash"""
     names = sorted(entries, key=order)
     words = [0] * -(-len(names) // 8)
     for name in names:
         word, bits = filter_place(name, len(names))
         words[word] |= bits
     head = b"".join(names[k][:8] for k in block_starts(len(names))) + struct.pack(f"<{len(words)}Q", *words)
-    lines = [name[:24] + numbers(8 * pack + kind, position | size << 32) for name in names for pack, position, size, kind in [entries[name]]]
+    lines = [name[:24] + numbers(8 * pack + kind, place) for name in names for pack, place, kind in [entries[name]]]
     first = b"".join(lines[:IN_FIRST])
     if len(lines) > IN_FIRST:
         first = fill(first, FIRST)
@@ -270,7 +294,7 @@ def make_index(entries):
 
 
 def find_in_file(index, n, name):
-    """Number of the pack, position, size and kind, None, or False if the entry says that the value is gone"""
+    """Number of the pack, place and kind, None, or False if the entry says that the value is gone"""
     starts, head = block_starts(n), place_of(n - 1) + LINE
     if index.size != head + 8 * (len(starts) + -(-n // 8)):
         raise Damaged("size of an index file")
@@ -284,7 +308,7 @@ def find_in_file(index, n, name):
             if not is_possible or middle in starts and index.read(head + 8 * starts.index(middle), 8) != line[:8]:
                 raise Damaged("head of an index file")
             place, where = number(line, 24), number(line, 32)
-            return (place >> 3, where & 0xFFFFFFFF, where >> 32, place & 7) if place else False
+            return (place >> 3, where, place & 7) if place else False
         if order(line) < order(name):
             low = middle + 1
         else:
@@ -312,7 +336,7 @@ class Index:
         self.packs = b"".join(open_envelope(pages[k:k + 32], number(pages, k + 32), PACKS).read() for k in range(0, len(pages), 40))
 
     def find(self, name):
-        """hash and address of the pack, position, size, kind, or None"""
+        """hash and address of the pack, place, kind, or None"""
         for level, (count, is_merging, _, bound) in enumerate(self.levels):
             for k in reversed(range(count)):
                 if is_merging and k < WIDTH and order(name) <= order(bound):
@@ -333,7 +357,7 @@ class Index:
 
 
 def make_list(entries, packs, write):
-    """packs: hash, address, size. write stores an envelope and returns its hash and address"""
+    """packs: hash, address, sizes. write stores an envelope and returns its hash and address"""
     files = b""
     if entries:
         content, last = make_index(entries)
@@ -449,7 +473,7 @@ class Store:
                 self.found[sha(rest)] = rest
             elif kind == 2:
                 pack = self.open_pack(rest[:32], number(rest, 32))
-                if pack.size != number(rest, 40):
+                if pack.size != number(rest, 40) & 0xFFFFFFFF:
                     raise Damaged("size of a pack")
                 for name, *place in read_table(pack):
                     self.found[name] = (pack, *place)
@@ -480,12 +504,12 @@ class Store:
         if isinstance(found, bytes):
             return found
         if isinstance(found, Pieces):
-            record, kind, size = found.list, PIECES, len(found.list)
+            record, kind = found.list, PIECES
         else:
-            pack, position, size, kind = found
-            record = pack.read(position, size)
+            pack, place, kind = found
+            record = read_record(pack, place)
         if kind == PIECES:
-            record = b"".join(self.get(record[k:k + 32]) for k in range(0, size, 40))
+            record = b"".join(self.get(record[k:k + 32]) for k in range(0, len(record), 40))
         if sha(record) != name:
             raise Damaged("value " + name.hex())
         return record
@@ -566,18 +590,15 @@ class Writer:
 
     def pack(self):
         """Writes one with all records. Returns the item that names it"""
-        content = make_pack(self.records, self.count)
+        content, total, places = make_pack(self.records, self.count)
         stored = self.seal(PACK, content)
         name = sha(stored)
         with open(f"{self.folder}/packs/{name.hex()}", "wb") as file:
             file.write(stored)
-        self.packs.append((name, 0, len(content)))
-        position = 0
-        for record_name, (kind, record) in self.records.items():
-            self.entries[record_name] = len(self.packs), position, len(record), kind
-            position += len(record) + -len(record) % 8
+        self.packs.append((name, 0, len(content) | total << 32))
+        self.entries.update({record: (len(self.packs), *place) for record, place in places.items()})
         self.records = {}
-        return name + numbers(0, len(content))
+        return name + numbers(0, len(content) | total << 32)
 
     def write_index(self, kind, content):
         stored = self.seal(kind, content)
@@ -747,7 +768,7 @@ def check_map():
 def check_index(work):
     rnd = random.Random(4)
     for n in 1, 1634, 1635, 3272, 3273, 100000:
-        entries = {sha(numbers(n, k)): (k % 5 + 1, 8 * k, k % 99, BYTES) for k in range(n)}
+        entries = {sha(numbers(n, k)): (k % 5 + 1, k << 26 | k % 99, BYTES) for k in range(n)}
         with open(f"{work}/i", "wb") as file:
             file.write(seal(INDEX, make_index(entries)[0], None, bytes(32)))
         with open(f"{work}/i", "rb") as file:
@@ -903,7 +924,7 @@ def check_disk(path, disk):
     _, rest = store.names[b"n4"]
     parts = [sha(part) for part in pieces(content)]
     stored = store.found.get(rest[8:40])
-    record = stored.list if isinstance(stored, Pieces) else stored[0].read(stored[1], stored[2])
+    record = stored.list if isinstance(stored, Pieces) else read_record(*stored[:2])
     check(f"{len(parts)} pieces end where the format says", len(parts) > 1 and [record[k:k + 32] for k in range(0, len(record), 40)] == parts)
     _, rest = store.names[b"nm"]
     entries = {b"n%04d" % k: (INLINE, numbers(k)) for k in range(1, 3001)}
@@ -919,10 +940,11 @@ def stress_content(i, length):
         return x ^ x << 17 & 0xFFFFFFFFFFFFFFFF
     x = turn(turn(turn(i ^ 0x5555555555555555)))
     size, numbers_ = length // 2 + (x >> 8) % (length + 1), []
-    for _ in range(0, size, 8):
+    for _ in range(0, size, 16):
         x = turn(x)
         numbers_.append(x)
-    return struct.pack(f"<{len(numbers_)}Q", *numbers_)[:size]
+    letters = struct.pack(f"<{len(numbers_)}Q", *numbers_).hex().translate(str.maketrans("0123456789abcdef", "etaoinshrdlucmf "))
+    return letters.encode()[:size]
 
 
 def check_stress(path, length):

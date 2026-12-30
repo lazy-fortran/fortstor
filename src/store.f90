@@ -11,8 +11,8 @@ module store
   use blocks, only: open_blocks, set_domain_key, read_envelope
   use writing, only: trouble, trouble_disk, trouble_full, trouble_damage, open_writing, write_envelope, wait_for_disk, &
                      change_number
-  use packs, only: p, pack_count, open_packs, add_pack, page_limit, page_count, page_address, page_entry, write_pages, read_page, &
-                   put_pages
+  use packs, only: p, pack_count, open_packs, add_pack, pack_sizes, page_limit, page_count, page_address, page_entry, &
+                   write_pages, read_page, put_pages
   use sorted_runs, only: index_places, saved_size, save_index_table, load_index_table, file_size, most_entries
   use merges, only: flush_entries, check_new_files, forget_new_files
   use values, only: open_values, forget_values, put_value, put_record, kind_pieces, write_pack, add_pack_values, waiting, &
@@ -130,7 +130,7 @@ contains
       n = new_pack(i)
       call copy_part(p(n)%hash, 1, change, change_length + 17, 32)
       call put_number(change, change_length + 49, p(n)%address)
-      call put_number(change, change_length + 57, int(p(n)%size, int64))
+      call put_number(change, change_length + 57, pack_sizes(n))
       call add_item(item_pack, 48)
     end do
     do i = logged_waiting + 1, waiting_count
@@ -557,14 +557,15 @@ contains
   subroutine take_pack(at, is_done)
     integer, intent(in) :: at
     logical, intent(out) :: is_done
-    integer(int64) :: address, length
+    integer(int64) :: address, length, records
     integer :: n
     address = number_at(change, at + 33)
-    length = number_at(change, at + 41)
-    is_done = length >= 8 .and. length <= largest_content
+    length = iand(number_at(change, at + 41), 4294967295_int64)
+    records = ishft(number_at(change, at + 41), -32)
+    is_done = length >= 8 .and. length <= largest_content .and. records <= largest_content
     if (.not. is_done) return
     call continue_behind(for_packs, address + stored_size(int(length)))
-    call add_pack(address, int(length), change(at + 1:at + 32), n)
+    call add_pack(address, int(length), int(records), change(at + 1:at + 32), n)
     is_done = n > 0
     if (is_done) call add_pack_values(n, is_done)
     call forget_values()               ! as when it was written: all that waited stand in it
