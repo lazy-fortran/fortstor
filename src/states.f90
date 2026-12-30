@@ -2,7 +2,8 @@
 ! keeps a name, such as hour-07 and day-28. A day or a month later the name is used again, so nothing has to be cleared away.
 module states
   use, intrinsic :: iso_fortran_env, only: int64
-  use store, only: set_name, remove_name, find_name, name_count, name_at, commit, names_folder
+  use names, only: set_name, remove_name, find_name, name_count, name_at, names_folder
+  use store, only: commit
   implicit none
   private
   public :: find_state, find_files, save_files, keep_state, can_be_kept, forget_states, shorten_history

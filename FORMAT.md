@@ -29,7 +29,7 @@ format                      text: "fortstor 1" and a line feed
 lock                        empty, locked by whoever adds a change
 domains/ID/start.0, start.1 the two start records
 domains/ID/log/NUMBER       changes, the file is named by its first one, 20 decimal digits
-domains/ID/index/HASH       index files
+domains/ID/index/HASH       index files, lists of them and pages with packs
 packs/HASH                  packs of all domains, named by the hash of the whole file
 new/NAME                    files that are being written, deleted by whoever finds them without a lock
 ```
@@ -39,13 +39,13 @@ In S3 the same names are keys. On a bare disk envelopes have [addresses](#bare-d
 
 ## Envelope
 
-Every pack, index file, change and start record is an envelope: 128 bytes of header, then the content in blocks. The file or the place in the log ends at a multiple of 4096 bytes,
+Every pack, index file, list, page with packs, change and start record is an envelope: 128 bytes of header, then the content in blocks. The file or the place in the log ends at a multiple of 4096 bytes,
 so that writing one envelope never touches another. A disk may still write only a part of these 4096 bytes. The tags notice that.
 
 | Bytes | Header |
 |---|---|
 | 0-7 | `fstor 1` and a line feed |
-| 8-15 | kind: 1 pack, 2 index, 3 change, 4 start |
+| 8-15 | kind: 1 pack, 2 index, 3 change, 4 start, 6 list, 7 page with packs |
 | 16-23 | suite |
 | 24-31 | size of the content `N` |
 | 32-63 | salt, random for each envelope |
@@ -97,25 +97,51 @@ The hash of the whole value is computed when it is stored and compared again whe
 
 ## Pack
 
-The content of a pack are the records one after another, each starting at a multiple of 8, and at the end the table and its number of entries.
+The content of a pack are the records one after another, each starting at a multiple of 8, and at the end the table, the number of the last change before the pack and the number of entries.
 
 | Bytes | Entry of a table |
 |---|---|
 | 0-31 | hash of the value |
-| 32-39 | pack: 0 here, in an index file its place in the list of packs, from 1 |
-| 40-47 | position in the content of the pack |
-| 48-55 | size of the record |
-| 56-63 | kind: 1 the bytes themselves, 2 list of pieces |
+| 32-39 | position in the content of the pack |
+| 40-47 | size of the record |
+| 48-55 | kind: 1 the bytes themselves, 2 list of pieces |
 
-Entries are sorted by hash. A pack is written once and never changed.
+A pack is written once and never changed. After a [cleaning](#removal-of-values) old packs may still hold copies of values. The copy in the pack with the largest number of a change is the present one.
 
-## Index file
+## Index
 
-An index file joins the tables of several packs. Its content is: number of packs, number of entries, for each pack its hash, the size of its content and its address (48 bytes), 0 up to a multiple of 64,
-then the entries sorted by hash.
+The index leads from the hash of a value to its place. It is a set of *runs*. A run is a list of entries sorted by hash, cut into index files. An entry has 40 bytes:
 
-Hashes are evenly spread, so the entry of a hash lies near the place `hash / 2^256 * number of entries`. A search reads one or two blocks and needs no index in RAM.
-Every index file can be made again from its packs.
+| Bytes | Entry |
+|---|---|
+| 0-23 | the first 24 bytes of the hash |
+| 24-31 | number of the pack times 8 plus kind. 0: the value is gone |
+| 32-35 | position in the content of the pack |
+| 36-39 | size of the record |
+
+Entries are sorted by their bytes 0-7, 8-15 and 16-23 as three numbers without sign.
+
+**Index file.** Its content has three parts:
+
+1. the `n` entries, 1634 in the first block of the envelope, where 32 bytes with 0 follow if there are more, and 1638 in each other one,
+2. for each block with entries bytes 0-7 of its first entry,
+3. the filter, `w` = `n / 8` rounded up words of 8 bytes.
+
+For an entry with the numbers `h1, h2, h3` the word `(h2 / 2) mod w` of the filter has the bits `h3 mod 64`, `h3 / 2^6 mod 64`, `h3 / 2^12 mod 64` and `h3 / 2^18 mod 64`. A value whose bits are not all there is not in the file.
+About 2 of 100 other hashes pass. The last two parts stay in memory, about 1 byte for each entry, and a search reads one block of the file.
+
+**Levels.** There are 12 levels with at most 8 runs each, numbered from the oldest. New entries make a run on level 1. Four runs of a level are merged into one, which becomes the newest of the next level, or the oldest of its own if it
+has at most `1024 * 4^level` entries. So an entry is written about once for each level. A merge goes in steps that write one file each and can stop between any two. While it runs, entries up to the *bound* count in the new run and the others in the four
+old ones. A search goes through the levels from 1 on, in each from the newest run to the oldest, and the first entry counts.
+
+**List.** The [start record](#start) names an envelope that names all others of the index. Its content is the number of bytes of part 1, part 1, the number of bytes of part 2, part 2.
+
+Part 1 has 48 bytes for each level: the number of runs, 1 if runs 1 to 4 are being merged, entries that are still to be merged now, and the bound (24 bytes). Then follow 9 runs for each level, of which the last is the new one of a merge. A run is the
+number of its files and for each file hash, address, number of entries and the first 24 bytes of the last hash (72 bytes).
+
+Part 2 has hash and address of each page with packs (40 bytes). A page has 1024 entries of 48 bytes, the last one may have fewer: hash of the pack, its address, size of its content. Pack `p` is entry `p - 1` counted over all pages. Size 0: there is no such pack.
+
+The whole index can be made again from the packs.
 
 ## Map
 
@@ -173,7 +199,7 @@ The items follow, each starting at a multiple of 8 with its kind and the size of
 | Kind | Rest |
 |---|---|
 | 1 value | the bytes. Small values need no pack at first |
-| 2 pack is there | hash of the pack, its address |
+| 2 pack is there | hash of the pack, its address, size of its content. All values of the changes before that are in no pack are in this one |
 | 3 pack is gone | hash of the pack |
 | 4 name | one entry in the form of a map. Inline: kind of what it names (8 bytes: 1 value, 2 map, 3 [folder](#folder)) and hash. `removed`: nothing follows the key |
 | 5 the log goes on | [address](#bare-disk) of the next change, only on a bare disk |
@@ -183,7 +209,7 @@ A change is valid if all its tags are right, its number follows and it names the
 
 ## Start
 
-There are two start records of at most 4096 bytes. The valid one with the larger number counts, and a new one overwrites the other. They lie apart, since one fault of a disk can take neighbours.
+There are two start records of at most 4096 bytes. A new one is written to one place and, when it is safe there, to the other. The valid one with the larger number counts. They lie apart, since one fault of a disk can take neighbours.
 
 | Bytes | Content |
 |---|---|
@@ -191,10 +217,16 @@ There are two start records of at most 4096 bytes. The valid one with the larger
 | 8-39 | key check of this change |
 | 40-71 | root of the map of names |
 | 72-79 | address of the next change, 0 for files |
-| 80-87 | number of index files, at most 96 |
-| 88- | for each its hash and address (40 bytes) |
+| 80-95 | end of the last pack and of the last other envelope, 0 for files |
+| 96-103 | address of the [list](#index) |
+| 104-111 | size of its content |
+| 112-143 | hash of the list |
+| 144-151 | number of the start record, the same at both places |
 
-The state is this one and the later changes in the log. 96 full index files hold about 100 million values. The map of names has the entries of the changes with kind 4, each followed by number and time of the change.
+The state is this one and the later changes in the log. If the numbers at the two places differ, one was lost. Then the next change writes both again, because it may rely on packs that only the newer one names.
+The map of names has the entries of the changes with kind 4, each followed by number and time of the change.
+
+A start record is due when the log behind it has 32 MiB or 131,072 values, so that opening is quick. A change with more than 262,144 new values or 1000 new packs does not go to the log. It is the new start record.
 
 ## Order of writing
 
@@ -206,7 +238,7 @@ A change that shall survive a power cut:
 
 Only now is it confirmed. A cache leaves out the syncs and writes 0 into bytes 48-55. After a power cut its last changes and any of its values may be missing, and then they are computed again.
 
-A new start record, from time to time: write the nodes of the map of names and an index file, sync them, overwrite the older place, sync. The next change begins a new log file. A log file is deleted when neither of the
+A new start record: write the nodes of the map of names, index files, pages and the list, sync them, overwrite one place, sync, write another list, sync, overwrite the other place, sync. The next change begins a new log file. A log file is deleted when neither of the
 two start records needs it.
 
 Reading takes no lock. If a file is gone, the reader reads the start record again.

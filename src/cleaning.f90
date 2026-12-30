@@ -1,79 +1,62 @@
-! Removal of values that nothing leads to any more. What is alive in regions that hold little of it moves to new packs. Two start
+! Removal of values that nothing leads to any more. What is alive in regions that hold little of it moves to new places. Two start
 ! records later the old regions are free. A power cut in between loses nothing, as the old packs stay until then.
 module cleaning
   use, intrinsic :: iso_fortran_env, only: int64
-  use byte_numbers, only: number_at
-  use regions, only: region_size, region_count, region_of, writing_region, free_regions, rest_of_region
+  use byte_numbers, only: number_at, copy_part
+  use regions, only: region_size, region_count, region_of, is_being_written, free_regions, rest_of_region, for_packs
   use packs, only: p, pack_count, drop_pack
-  use values, only: v, value_count, value_limit, find_value, value_hash, keep_value, move_value, drop_value, write_pack, trouble, &
-                    trouble_damage
+  use writing, only: trouble, trouble_damage
+  use sorted_runs, only: file_size
+  use merges, only: move_index_files
+  use values, only: value_place, find_value, read_record, kind_pieces, move_value, enter_place, write_pack, open_pack_table, &
+                    read_pack_entry, pack_entry, values_index
+  use marks, only: start_marks, end_marks, mark, mark_of, is_alive, is_read
   use maps, only: open_map, next_in_map, hashed, key_limit, rest_limit
-  use store, only: name_count, name_at, sum_up, renew, close_gaps, go_on_after_recovery, names_value, names_map, names_folder
+  use names, only: name_count, name_at, names_value, names_map, names_folder
+  use store, only: sum_up, renew
+  use recovery, only: go_on_after_recovery
   implicit none
   private
-  public :: start_cleaning, clean, new_number, clean_with, restart
+  public :: clean, restart
 
   integer, parameter :: format_bits = 61440, folder_bits = 16384           ! of the mode of a file: S_IFMT and S_IFDIR of inode(7)
-  integer, parameter :: kept_regions = 1             ! stays free while values move, for index files
+  integer, parameter :: kept_regions = 2             ! stay free while values move, for index files
   integer(int64), parameter :: most_moved = 1073741824_int64               ! bytes in one cleaning, so that nobody waits for minutes
-  integer, allocatable :: folder(:)                  ! values that are folders and have to be read. After cleaning new numbers
-  logical, allocatable :: is_listed(:)               ! in folder. A folder may be alive without anybody having read it
-  integer :: folders, read_folders
+  integer, parameter :: folder_limit = 262144        ! folders that wait to be read
+  character(len=1), allocatable :: folder(:)         ! their hashes
+  integer :: folders
   integer(int64), allocatable :: alive(:)            ! bytes in each region
-  logical, allocatable :: has_pack(:), is_going(:)
+  logical, allocatable :: is_filled(:), is_going(:)
 
 contains
 
-  subroutine start_cleaning()          ! then keep_value for everything that is in use without a name, then clean
-    integer :: i
-    do i = 1, value_count
-      v(i)%is_alive = .false.
-    end do
-  end subroutine start_cleaning
-
-  subroutine clean(time, is_done)
+  subroutine clean(kept, count, time, is_done)       ! kept: hashes of values that are in use without a name
+    character(len=1), intent(in) :: kept(:)
+    integer, intent(in) :: count
     integer(int64), intent(in) :: time
     logical, intent(out) :: is_done
     logical :: is_changed
     integer(int64) :: left
     call sum_up(time, is_done)
     call take_memory()
-    if (is_done) call mark_names(is_done)
+    if (is_done) call mark_all_values(kept, count, is_done)
     is_changed = .true.
     left = most_moved
-    do while (is_done .and. is_changed)
+    do while (is_done)
       call choose_regions(left, is_changed)
       if (.not. is_changed) exit
       call empty_regions(is_done)
       if (.not. is_done) exit
-      call mark_names(is_done)         ! again. If something is missing now, the disk keeps the state before
-      if (.not. is_done) trouble = trouble_damage
+      call mark_all_values(kept, count, is_done)     ! again. If something is missing now, the disk keeps the state before
+      if (.not. is_done .and. trouble == 0) trouble = trouble_damage
       if (is_done) call renew(time, is_done)
     end do
-    if (is_done) call close_gaps(folder)
+    call end_marks()
   end subroutine clean
-
-  subroutine clean_with(numbers, count, time, is_done)           ! keeps also these values. Afterwards their new numbers stand there
-    integer, intent(inout) :: numbers(:)
-    integer, intent(in) :: count
-    integer(int64), intent(in) :: time
-    logical, intent(out) :: is_done
-    logical :: is_kept
-    integer :: i
-    call start_cleaning()
-    do i = 1, count
-      call keep_value(numbers(i), is_kept)
-    end do
-    call clean(time, is_done)
-    if (.not. is_done) return
-    do i = 1, count
-      numbers(i) = new_number(numbers(i))
-    end do
-  end subroutine clean_with
 
   subroutine take_memory()
     if (allocated(folder)) return
-    allocate (folder(value_limit), is_listed(value_limit), alive(region_count), has_pack(region_count), is_going(region_count))
+    allocate (folder(32*folder_limit), alive(region_count), is_filled(region_count), is_going(region_count))
   end subroutine take_memory
 
   ! After recover_store the store takes changes again. The search has found old packs too. If all that the names lead to is there,
@@ -82,87 +65,93 @@ contains
     integer(int64), intent(in) :: time
     logical, intent(out) :: is_done
     logical :: is_whole
-    integer :: i
+    integer :: i, no_count
+    character(len=1) :: none(1)
     call take_memory()
-    call start_cleaning()
-    call mark_names(is_whole)
-    if (is_whole) then
-      do i = 1, pack_count
-        folder(i) = 0                  ! here: values alive in this pack
-      end do
-      do i = 1, value_count
-        if (v(i)%pack > 0 .and. v(i)%is_alive) folder(v(i)%pack) = folder(v(i)%pack) + 1
-      end do
-      do i = 1, value_count
-        if (v(i)%pack <= 0) cycle
-        if (folder(v(i)%pack) == 0) call drop_value(i)
-      end do
-      do i = 1, pack_count
-        if (p(i)%address > 0 .and. folder(i) == 0) call drop_pack(i)
-      end do
-    end if
-    call go_on_after_recovery(time, is_done)
-    if (is_done) call close_gaps(folder)
+    no_count = 0
+    none(1) = ' '
+    call mark_all_values(none, no_count, is_whole)
+    is_done = .true.
+    do i = 1, pack_count
+      if (.not. is_whole .or. .not. is_done) exit
+      if (p(i)%address == 0 .or. p(i)%alive > 0) cycle
+      call empty_pack(i, is_done)
+      if (is_done) call drop_pack(i)
+    end do
+    call end_marks()
+    if (is_done) call go_on_after_recovery(time, is_done)
   end subroutine restart
 
-  function new_number(n) result(r)     ! of a value that was kept, right after cleaning. Numbers of dropped ones are used again
-    integer, intent(in) :: n
-    integer :: r
-    r = folder(n)
-  end function new_number
+  ! ------ Marking
 
-  subroutine mark_names(is_done)
+  subroutine mark_all_values(kept, count, is_done)   ! what the names lead to, and those that are kept if they are there
+    character(len=1), intent(in) :: kept(:)
+    integer, intent(in) :: count
     logical, intent(out) :: is_done
     character(len=1) :: text(100), hash(32)
-    integer :: i, n, length, kind
+    integer :: i, length, kind
     integer(int64) :: time
-    is_done = .true.
-    do i = 1, value_count
-      is_listed(i) = .false.
-    end do
+    call start_marks()
     folders = 0
-    read_folders = 0
+    do i = 1, count
+      call mark_value(kept(32*i - 31:32*i), is_done)
+    end do
+    is_done = trouble == 0
     do i = 1, name_count
+      if (.not. is_done) return
       call name_at(i, text, length, kind, hash, time)
-      if (kind == 0) cycle
-      n = find_value(hash)
-      is_done = n > 0
-      if (is_done .and. kind == names_value) call keep_value(n, is_done)
-      if (is_done .and. kind == names_map) call mark_map(hash, .false., is_done)
-      if (is_done .and. kind == names_folder) call add_folder(hash)
-      do while (is_done .and. read_folders < folders)
-        read_folders = read_folders + 1
-        call mark_folder(folder(read_folders), is_done)
+      if (kind == names_value) call mark_value(hash, is_done)
+      if (kind == names_map) call mark_map(hash, .false., is_done)
+      if (kind == names_folder) call add_folder(hash, is_done)
+      do while (is_done .and. folders > 0)
+        call copy_part(folder, 32*folders - 31, hash, 1, 32)
+        folders = folders - 1
+        call mark_map(hash, .true., is_done)
       end do
+    end do
+  end subroutine mark_all_values
+
+  subroutine mark_value(hash, is_done) ! and its pieces
+    character(len=1), intent(in) :: hash(:)
+    logical, intent(out) :: is_done
+    type(value_place) :: place
+    character(len=1) :: line(40)
+    integer :: i
+    call find_value(hash, place, is_done)
+    is_done = is_done .and. place%kind /= 0
+    if (.not. is_done) return
+    if (place%kind /= kind_pieces) then
+      call mark(hash, is_alive, is_done)
+      return
+    end if
+    if (mark_of(hash) == is_read) return
+    call mark(hash, is_read, is_done)
+    do i = 0, place%size/40 - 1
+      if (is_done) call read_record(place, 40*i, line, is_done)
+      if (is_done) call mark(line(1:32), is_alive, is_done)
       if (.not. is_done) return
     end do
-  end subroutine mark_names
+  end subroutine mark_value
 
-  subroutine add_folder(hash)          ! once, also if several places lead to it
+  subroutine add_folder(hash, is_done) ! once, also if several places lead to it
     character(len=1), intent(in) :: hash(:)
-    integer :: n
-    n = find_value(hash)
-    if (n == 0) return
-    if (is_listed(n)) return
-    is_listed(n) = .true.
-    folders = folders + 1
-    folder(folders) = n
-  end subroutine add_folder
-
-  subroutine mark_folder(n, is_done)
-    integer, intent(in) :: n
     logical, intent(out) :: is_done
-    character(len=1) :: hash(32)
-    call value_hash(n, hash)
-    call mark_map(hash, .true., is_done)
-  end subroutine mark_folder
+    is_done = .true.
+    if (mark_of(hash) == is_read) return
+    call mark(hash, is_read, is_done)
+    if (.not. is_done) return
+    is_done = folders < folder_limit
+    if (.not. is_done) return
+    folders = folders + 1
+    call copy_part(hash, 1, folder, 32*folders - 31, 32)
+  end subroutine add_folder
 
   subroutine mark_map(root, is_folder, is_done)      ! reading a map marks its nodes, see maps.f90
     character(len=1), intent(in) :: root(:)
     logical, intent(in) :: is_folder
     logical, intent(out) :: is_done
     character(len=1) :: key(key_limit), rest(rest_limit)
-    integer :: length, kind, rest_length, n, at
+    integer :: length, kind, rest_length, at
     integer(int64) :: mode
     call open_map(root, is_done)
     do while (is_done)
@@ -173,45 +162,45 @@ contains
       mode = 0
       if (is_folder) at = 25                         ! behind mode, time and size
       if (is_folder) mode = number_at(rest, 1)
-      n = find_value(rest(at:at + 31))
-      is_done = n > 0
-      if (.not. is_done) return
       if (iand(mode, int(format_bits, int64)) == folder_bits) then
-        call add_folder(rest(at:at + 31))
+        call add_folder(rest(at:at + 31), is_done)
       else
-        call keep_value(n, is_done)
+        call mark_value(rest(at:at + 31), is_done)
       end if
     end do
   end subroutine mark_map
 
-  ! Those with the least alive, as many as surely fit into half of the free regions
+  ! ------ Moving
+
+  ! Regions with the least alive, as many as surely fit into half of the free ones
   subroutine choose_regions(left, is_any)
     integer(int64), intent(inout) :: left            ! so much may still move
     logical, intent(out) :: is_any
-    integer :: i, r, best
+    integer :: i, j, r, best
     integer(int64) :: room
     do r = 1, region_count
       alive(r) = 0
-      has_pack(r) = .false.
+      is_filled(r) = .false.
       is_going(r) = .false.
     end do
     do i = 1, pack_count
-      if (p(i)%address > 0) has_pack(region_of(p(i)%address) + 1) = .true.
+      if (p(i)%address > 0) call fill_region(p(i)%address, p(i)%alive)
     end do
-    do i = 1, value_count
-      if (v(i)%pack <= 0 .or. .not. v(i)%is_alive) cycle
-      r = region_of(p(v(i)%pack)%address) + 1
-      alive(r) = alive(r) + v(i)%size
+    do i = 1, size(values_index%r)
+      do j = values_index%r(i)%first, values_index%r(i)%first + values_index%r(i)%count - 1
+        r = values_index%list(j)
+        call fill_region(values_index%f(r)%address, int(file_size(values_index%f(r)%entries), int64))
+      end do
     end do
     is_any = .false.
     room = (free_regions - kept_regions)*region_size/2
     ! A full disk with little alive in every region would stay full otherwise, as after a recovery. Index files need room too
-    if (free_regions <= kept_regions) room = (free_regions*region_size + rest_of_region())/4
+    if (free_regions <= kept_regions) room = (free_regions*region_size + rest_of_region(for_packs))/4
     room = min(left, room)
     do
       best = 0
       do r = 1, region_count
-        if (.not. has_pack(r) .or. is_going(r) .or. r == writing_region()) cycle
+        if (.not. is_filled(r) .or. is_going(r) .or. is_being_written(r)) cycle
         if (alive(r) > region_size/4*3 .or. alive(r) > room) cycle
         if (best > 0) then
           if (alive(r) >= alive(best)) cycle
@@ -226,23 +215,55 @@ contains
     end do
   end subroutine choose_regions
 
+  subroutine fill_region(address, bytes)
+    integer(int64), intent(in) :: address, bytes
+    integer :: r
+    r = region_of(address) + 1
+    is_filled(r) = .true.
+    alive(r) = alive(r) + bytes
+  end subroutine fill_region
+
   subroutine empty_regions(is_done)
     logical, intent(out) :: is_done
-    integer :: i
+    integer :: i, r
     is_done = .true.
-    do i = 1, value_count
-      if (v(i)%pack <= 0) cycle
-      if (.not. is_going(region_of(p(v(i)%pack)%address) + 1)) cycle
-      if (v(i)%is_alive) call move_value(i, is_done)
-      if (.not. v(i)%is_alive) call drop_value(i)
-      if (.not. is_done) return
-    end do
-    call write_pack()
-    is_done = trouble == 0
-    if (.not. is_done) return
     do i = 1, pack_count
-      if (p(i)%address <= 0) cycle
+      if (p(i)%address == 0 .or. .not. is_done) cycle
+      if (is_going(region_of(p(i)%address) + 1)) call empty_pack(i, is_done)
+    end do
+    if (.not. is_done) return
+    call write_pack()
+    do i = 1, pack_count
+      if (p(i)%address == 0 .or. trouble /= 0) cycle
       if (is_going(region_of(p(i)%address) + 1)) call drop_pack(i)
     end do
+    do r = 1, region_count
+      if (is_going(r) .and. is_done) call move_index_files(values_index, (r - 1)*region_size, r*region_size, is_done)
+    end do
+    is_done = is_done .and. trouble == 0
   end subroutine empty_regions
+
+  subroutine empty_pack(n, is_done)    ! what is alive moves to another one, the index forgets the rest
+    integer, intent(in) :: n
+    logical, intent(out) :: is_done
+    character(len=1) :: hash(32)
+    type(value_place) :: entry, place
+    integer :: i, count, at
+    integer(int64) :: written
+    call open_pack_table(n, count, at, written, is_done)
+    do i = 1, count
+      if (is_done) call read_pack_entry(n, at + (i - 1)*pack_entry, hash, entry, is_done)
+      if (is_done) call find_value(hash, place, is_done)
+      if (.not. is_done) return
+      if (place%kind == 0 .or. place%pack /= n .or. place%position /= entry%position) cycle      ! it stands somewhere else
+      if (mark_of(hash) > 0) then
+        call move_value(hash, place, is_done)
+      else
+        place%kind = 0
+        place%pack = 0
+        call enter_place(hash, place)
+        is_done = trouble == 0
+      end if
+    end do
+  end subroutine empty_pack
 end module cleaning

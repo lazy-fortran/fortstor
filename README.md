@@ -9,11 +9,14 @@ State: the library works on a bare disk, always encrypted. Its bytes are defined
 
 | Module in `src` | |
 |---|---|
-| `store.f90` | names, changes, start records: `make_store`, `open_store`, `set_name`, `commit`, `sum_up` |
+| `store.f90`, `names.f90` | names, changes, start records: `make_store`, `open_store`, `set_name`, `commit`, `sum_up` |
+| `recovery.f90` | opens a store whose start records, index files or log are damaged |
 | `folders.f90`, `states.f90` | folders of files as maps, entries found and changed by their path, the history of each hour and day |
-| `cleaning.f90` | gives back the place of what nothing leads to any more |
+| `cleaning.f90`, `marks.f90` | gives back the place of what nothing leads to any more |
 | `maps.f90`, `values.f90` | sorted maps and values, each found by its hash |
-| `packs.f90`, `regions.f90` | where they stand on the disk, and the blocks read last |
+| `sorted_runs.f90`, `merges.f90`, `index_files.f90` | the index on the disk, from a hash to its place |
+| `packs.f90`, `regions.f90` | where packs stand on the disk |
+| `blocks.f90`, `writing.f90` | reading and writing of envelopes, and the blocks read last |
 | `key_pages.f90`, `argon2.f90` | the key under a password and a recovery key |
 | `envelopes.f90`, `gcm.f90` | encryption |
 

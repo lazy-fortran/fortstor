@@ -12,7 +12,7 @@ FORTOS := build/fortos-$(FORTOS_COMMIT)
 CHAIN := $(FORTOS)/build/x86_64
 B := build/test
 .DELETE_ON_ERROR:
-TESTS := gcm envelopes argon2 store folders
+TESTS := gcm envelopes argon2 sorted_runs store folders
 # Two of the random numbers that found an error: a removed name came back after a recovery, a full disk with little in it stayed full
 KNOWN_SEEDS := 123212011499 28110936777308999
 SEEDS ?= 50
@@ -37,7 +37,9 @@ MACHINE := $(FORTOS)/linux/linux_machine.a2 $(FORTOS)/network/network_machine.a2
 ENVELOPES := src/byte_numbers.f90 $(GCM) src/envelopes.f90
 $(B)/argon2.f90: $(FROM_FORTOS) src/byte_numbers.f90 src/processor_ffi.f90 src/argon2.f90 test/checks.f90 test/argon2.f90
 $(B)/envelopes.f90: $(FROM_FORTOS) $(ENVELOPES) test/checks.f90 test/envelopes.f90
-LIBRARY := $(addprefix src/,regions.f90 packs.f90 values.f90 maps.f90 argon2.f90 key_pages.f90 store.f90 cleaning.f90 folders.f90 states.f90)
+$(B)/sorted_runs.f90: $(FROM_FORTOS) src/byte_numbers.f90 test/index_files_in_memory.f90 src/sorted_runs.f90 src/merges.f90 test/checks.f90 test/sorted_runs.f90
+LIBRARY := $(addprefix src/,regions.f90 blocks.f90 writing.f90 packs.f90 index_files.f90 sorted_runs.f90 merges.f90 values.f90 marks.f90 maps.f90 \
+	argon2.f90 key_pages.f90 names.f90 store.f90 recovery.f90 cleaning.f90 folders.f90 states.f90)
 $(B)/store.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/store.f90
 $(B)/folders.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/folders.f90
 $(B)/image.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 $(LIBRARY) test/checks.f90 test/image.f90
@@ -63,10 +65,14 @@ $(B)/%-host: $(B)/%.f90 src/processor_none.f90 test/host.f90
 	gfortran -std=f2018 -Wall -Wextra -Werror -Wno-integer-division -O1 -g -fcheck=all -fsanitize=undefined -fno-sanitize-recover -J $@-files \
 		-o $@ $^ $(FORTOS)/tests/host/hashing.f90 $(FORTOS)/tests/host/bytes.f90
 
-$(TESTS:%=test-%): test-%: $(B)/%-fast $(B)/%-plain $(B)/%-host
-	$(CHAIN)/starter $(B)/$*-fast
-	$(CHAIN)/starter $(B)/$*-plain
-	$(B)/$*-host
+# One target for each way of translating, so that make -j runs them at the same time
+$(TESTS:%=test-%): test-%: run-%-fast run-%-plain run-%-host
+run-%-fast: $(B)/%-fast
+	$(CHAIN)/starter $<
+run-%-plain: $(B)/%-plain
+	$(CHAIN)/starter $<
+run-%-host: $(B)/%-host
+	$<
 
 # The store test with other random numbers. One run takes about 10 s and 1.2 GB of memory
 $(B)/seed-%.f90: $(B)/store.f90

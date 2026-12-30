@@ -6,8 +6,10 @@ program rescue
   use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
   use store_disk, only: open_disk
   use key_pages, only: by_password, by_recovery
-  use store, only: open_store, recover_store, name_count, name_at, names_folder
-  use values, only: find_value, value_size, read_value
+  use names, only: name_count, name_at, names_folder
+  use store, only: open_store
+  use recovery, only: recover_store
+  use values, only: has_value, value_size, read_value
   use maps, only: open_map, next_in_map, key_limit, rest_limit
   use folders, only: entry, read_entry, is_folder, is_file, is_link, format_bits
   implicit none
@@ -199,27 +201,26 @@ contains
     type(entry), intent(in) :: e
     character(len=1), allocatable, save :: b(:)
     integer(int64) :: at, length
-    integer :: n, now, file, status
+    integer :: now, file, status
     logical :: is_done
     if (.not. allocated(b)) allocate (b(part))
     length = e%length
-    n = 0
-    if (.not. e%is_small) n = find_value(e%hash)
-    is_done = e%is_small .or. n > 0
+    is_done = e%is_small
+    if (.not. is_done) is_done = has_value(e%hash)
     if (e%is_small) b(1:int(length)) = e%small(1:int(length))
     if (iand(e%mode, format_bits) == is_link) then
-      if (is_done .and. .not. e%is_small) call read_value(n, 0_int64, b(1:int(length)), is_done)
+      if (is_done .and. .not. e%is_small) call read_value(e%hash, 0_int64, b(1:int(length)), is_done)
       if (is_done) is_done = make_link(joined(b(1:int(length)))//c_null_char, path//c_null_char) == 0
       if (.not. is_done) call note_damage(path)
       return
     end if
     open (newunit=file, file=path, access='stream', form='unformatted', status='new', action='write', iostat=status)
     is_done = is_done .and. status == 0
-    if (is_done .and. .not. e%is_small) is_done = value_size(n) == length
+    if (is_done .and. .not. e%is_small) is_done = value_size(e%hash) == length
     at = 0
     do while (is_done .and. at < length)
       now = int(min(length - at, int(part, int64)))
-      if (.not. e%is_small) call read_value(n, at, b(1:now), is_done)
+      if (.not. e%is_small) call read_value(e%hash, at, b(1:now), is_done)
       if (.not. is_done) exit
       write (file, iostat=status) b(1:now)
       is_done = status == 0

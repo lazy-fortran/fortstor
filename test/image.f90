@@ -2,11 +2,12 @@
 program test_image
   use, intrinsic :: iso_fortran_env, only: int64
   use store_disk, only: open_disk, show_disk
-  use values, only: start_value, add_to_value, end_value, put_value, value_hash
+  use values, only: start_value, add_to_value, end_value
   use maps, only: start_map, add_to_map, end_map, inline, hashed
   use key_pages, only: memory_blocks
-  use store, only: make_store, set_name, commit, sum_up, names_value, names_map, names_folder
-  use byte_numbers, only: put_number
+  use names, only: set_name, names_value, names_map, names_folder
+  use store, only: make_store, commit, sum_up
+  use byte_numbers, only: put_number, copy_part
   use checks, only: check
   implicit none
   character(len=1) :: password(4), recovery(32), hash(32), text(5), rest(8), entry(96), third(32)
@@ -26,18 +27,18 @@ program test_image
     y = mod(y*48271, 2147483647_int64)                           ! Park, Miller, Stockmeyer (1993)
     b(i) = achar(int(mod(y/8, 256_int64)))
   end do
-  call open_disk(402653184)
+  call open_disk(536870912)
   call make_store(password, 4, recovery, 5_int64, is_done)
   call check(is_done, 'store')
   text(1) = 'n'
   do turn = 1, 4                       ! a start record after the second. So values stand in packs, index files and changes
     call start_value(int(sizes(turn), int64))
     call add_to_value(b(1:sizes(turn)))
-    call end_value(n)
-    call value_hash(n, hash)
+    call end_value(hash, is_done)
+    call check(is_done, 'value')
     text(2) = achar(48 + turn)
     call set_name(text(1:2), names_value, hash)
-    if (turn == 3) call value_hash(n, third)
+    if (turn == 3) call copy_part(hash, 1, third, 1, 32)
     if (turn == 2) call sum_up(5_int64 + turn, is_done)
     if (turn /= 2) call commit(5_int64 + turn, is_done)
     call check(is_done, 'change')
