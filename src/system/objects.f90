@@ -8,12 +8,13 @@ module objects
   use s3, only: s3_bucket, s3_open, s3_get, s3_put, s3_remove, s3_list
   implicit none
   private
-  public :: open_objects, put_object, get_object, get_whole_object, remove_object, list_objects, object_there, object_missing, &
-            object_failed
+  public :: open_objects, put_object, get_object, get_whole_object, remove_object, list_objects, is_answering, &
+            object_there, object_missing, object_failed
 
   integer, parameter :: object_there = 0, object_missing = 1, object_failed = 2, connections = 16
   type(s3_bucket), target :: bucket(connections)
   logical :: is_taken(connections) = .false.
+  logical, protected :: is_answering = .true.        ! the bucket did what the last request asked
   type(lock_t) :: lock
   type(bell_t) :: bell
   character(len=:), allocatable :: prefix
@@ -47,9 +48,11 @@ contains
     call lock_give(lock)
   end subroutine take
 
-  subroutine give(i)
+  subroutine give(i, status)
     integer, intent(in) :: i
+    type(status_t), intent(in) :: status
     call lock_take(lock)
+    is_answering = status%ok() .or. status%code == STD_ERR_NOT_FOUND
     is_taken(i) = .false.
     call bell_ring(bell)
     call lock_give(lock)
@@ -65,7 +68,7 @@ contains
     call c_f_pointer(c_loc(b), text)
     call take(i)
     call s3_put(bucket(i), prefix//name, text, status)
-    call give(i)
+    call give(i, status)
     is_done = status%ok()
   end subroutine put_object
 
@@ -80,7 +83,7 @@ contains
     n = size(b)
     call take(i)
     call s3_get(bucket(i), prefix//name, text, status, first, first + n - 1)
-    call give(i)
+    call give(i, status)
     answer = answer_of(status)
     if (answer == object_there) then
       if (len(text) /= n) answer = object_failed
@@ -100,7 +103,7 @@ contains
     integer :: i
     call take(i)
     call s3_get(bucket(i), prefix//name, text, status)
-    call give(i)
+    call give(i, status)
     answer = answer_of(status)
     if (answer /= object_there) return
     allocate (b(len(text)))
@@ -124,7 +127,7 @@ contains
     integer :: i
     call take(i)
     call s3_remove(bucket(i), prefix//name, status)
-    call give(i)
+    call give(i, status)
     is_done = status%ok()
   end subroutine remove_object
 
@@ -141,7 +144,7 @@ contains
     if (after /= '') behind = prefix//trim(after)
     call take(i)
     call s3_list(bucket(i), prefix, behind, found, sizes, is_last, status)
-    call give(i)
+    call give(i, status)
     is_done = status%ok()
     allocate (names(found%n))
     do i = 1, found%n

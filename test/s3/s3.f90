@@ -3,6 +3,7 @@ program test_s3
   use, intrinsic :: iso_fortran_env, only: int64
   use fortstd_status, only: status_t, STD_ERR_DENIED, STD_ERR_NOT_FOUND
   use fortstd_string, only: string_list_t
+  use objects, only: open_objects, get_object, is_answering, object_failed, object_missing
   use s3, only: s3_bucket, s3_open, s3_get, s3_put, s3_remove, s3_list, s3_signature, date_text
   implicit none
   character(len=*), parameter :: empty_hash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
@@ -94,9 +95,21 @@ program test_s3
   call check(.not. status%ok(), 'https is refused as a second gateway')
   call s3_open(b, 'https://127.0.0.1', 'pages', 'default', 'some-key', secret, status)
   call check(.not. status%ok(), 'https is refused')
+
+  call check(asked('http://127.0.0.1:1', 'some place/none') == object_failed .and. .not. is_answering, 'the bucket is gone')
+  call check(asked('http://127.0.0.1:'//trim(url), 'some place/none') == object_missing .and. is_answering, 'it is back')
   print '(a)', 'right: objects in a bucket'
 
 contains
+
+  integer function asked(gateway, name)              ! for an object
+    character(len=*), intent(in) :: gateway, name
+    character(len=1) :: bytes(1)
+    logical :: is_open
+    call open_objects(gateway, 'pages', 'default', 'some-key', secret, '', is_open)
+    call check(is_open, 'open the objects')
+    call get_object(name, 0_int64, bytes, asked)
+  end function asked
 
   subroutine check(is_right, what)
     logical, intent(in) :: is_right
