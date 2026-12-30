@@ -108,14 +108,14 @@ The first large user has more than 100 million web pages, most of them a few KiB
 |---|---|
 | 10 billion contents in a vault | the index is a set of sorted runs on the disk that are merged in levels, see [Index](FORMAT.md#index) |
 | many small contents | those stored together are compressed together with Zstandard from [fortzip](https://github.com/lazy-fortran/fortzip) in [frames](FORMAT.md#pack) of 32 KiB that can be read alone. The hash is that of the original bytes. What does not shrink stays as it is |
-| many changes at random keys | recent changes to a map are kept in small sorted runs and merged later, so that a change does not rewrite a path from leaf to root |
+| many changes at random keys | [layers](FORMAT.md#map): recent changes are small maps of their own, which are joined later, so that a change does not rewrite a path from leaf to root |
 | versions of an entry | keys that end with a time. Equal contents are stored once |
 | room without rewriting | originals and results that can be computed again lie in separate packs. A full device drops whole packs of results, and originals that have a copy below |
 | memory | the index stays on disk. Memory holds blocks read recently, the entries that no index file has yet and filters of the index files, all within a fixed budget |
 | several stores | everything that belongs to an open store lies in one record, so that a program opens as many as it needs |
 | deletion that has to be complete | a content removed for good leaves all packs on all devices within a time that the vault states |
 
-*Done: index, compression.* 9,000 web pages of 8.4 KiB on average shrink like this at level 3 of Zstandard:
+*Done: index, compression, layers.* 9,000 web pages of 8.4 KiB on average shrink like this at level 3 of Zstandard:
 
 | Compressed together | Factor |
 |---|---|
@@ -124,6 +124,16 @@ The first large user has more than 100 million web pages, most of them a few KiB
 | 32 KiB | 3.19 |
 | 64 KiB | 3.23 |
 | 1 MiB | 3.39 |
+
+A million contents of 200 bytes, each under an address of 80 random letters in a layered map, confirmed 1000 at a time, with everything in the memory of Linux:
+
+| | |
+|---|---|
+| storing content and address | 62 us |
+| layers afterwards | 6 |
+| finding a random address and reading its content | 0.8 ms |
+
+A search looks through all layers until one has the key, so a key that is not there costs most. A filter for each layer, as the index files have, avoids this. It comes with the crawler, which asks for many addresses that nobody knows yet.
 
 Each way is measured with 100 million entries before the format takes it in. The index with 100 million entries, without encryption, on an SSD:
 
@@ -172,4 +182,4 @@ Web pages come first on Linux because the original collection stays until the ne
 **Two parts of the source.** The core has contents, maps, names, log and cleaning. It is written in the [Fortran of F1](https://github.com/lazy-fortran/ffc/blob/main/docs/f1.md) and also runs in FortOS. The devices for Linux, macOS and Windows and the
 compression use fortstd and fortzip in full Fortran. A program without compression refuses a vault that has it.
 
-Limits of the program, not of the format, that step 3 removes: one store in a program and 1,000 names. Cleaning stops without a change if more than 262,144 folders wait to be read at once. Later follows cutting of large files in machine language, since it limits saving to about 120 MB/s.
+Limits of the program, not of the format, that step 3 removes: one store in a program and 1,000 names, of which each can lead to a map of any size. Cleaning stops without a change if more than 262,144 folders wait to be read at once. Later follows cutting of large files in machine language, since it limits saving to about 120 MB/s.

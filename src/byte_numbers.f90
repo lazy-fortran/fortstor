@@ -5,7 +5,7 @@ module byte_numbers
   use hashes, only: hash_state, start_hash, add_to_hash, end_hash
   implicit none
   private
-  public :: number_at, put_number, get_hash, finish_hash, are_equal, copy_part, clear_part
+  public :: number_at, put_number, get_hash, finish_hash, are_equal, order_of, copy_part, clear_part
 
 contains
 
@@ -62,6 +62,20 @@ contains
     end do
     r = difference == 0
   end function are_equal
+
+  function order_of(a, b) result(r)    ! by their bytes. -1: a comes first, 0: they are equal
+    character(len=1), intent(in) :: a(:), b(:)
+    integer :: r, i
+    do i = 1, min(size(a), size(b))
+      if (a(i) == b(i)) cycle
+      r = 1
+      if (ichar(a(i)) < ichar(b(i))) r = -1
+      return
+    end do
+    r = 0
+    if (size(a) < size(b)) r = -1
+    if (size(a) > size(b)) r = 1
+  end function order_of
 
   subroutine copy_part(from, first, to, at, count)               ! to(at:) = from(first:), count bytes. They do not overlap
     character(len=1), intent(in) :: from(:)

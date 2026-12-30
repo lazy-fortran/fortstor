@@ -8,7 +8,7 @@ program test_store
   use packs, only: p, pack_count
   use values, only: put_value, start_value, add_to_value, end_value, read_value, value_size, value_place, find_value, has_value, &
                     kind_pieces, open_pack_table, values_index
-  use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, inline, hashed, key_limit, rest_limit
+  use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, open_map_at, next_in_map, inline, hashed
   use key_pages, only: by_password, by_recovery, by_key, without_key, make_recovery_key, memory_blocks
   use envelopes, only: kind_pack, kind_index
   use blocks, only: domain_key, read_part
@@ -21,6 +21,8 @@ program test_store
   use checks, only: check, note
   implicit none
   integer, parameter :: names = 12
+  type(map_writer) :: writer
+  type(map_reader) :: reader
   logical, parameter :: is_open = .false.            ! the Makefile makes a second test from this one, with an open store
   integer :: usual                     ! way to open the store
   character(len=1) :: password(9), recovery(32), key(32), no_hash(1)
@@ -349,23 +351,23 @@ contains
     call put_number(rest, 9, time)
     call put_number(rest, 17, int(size, int64))
     call copy_part(hash, 1, rest, 25, 32)
-    call start_map()
-    call add_to_map(key, hashed, rest)
-    call end_map(hash, is_done)
+    call start_map(writer)
+    call add_to_map(writer, key, hashed, rest)
+    call end_map(writer, hash, is_done)
     call check(is_done, 'a folder')
   end subroutine put_folder
 
   subroutine compare_folder(hash)
     character(len=1), intent(in) :: hash(:)
-    character(len=1) :: key(key_limit), rest(rest_limit), next(32)
-    integer :: level, length, kind, rest_length
+    character(len=1) :: next(32)
+    integer :: level
     logical :: is_done
     call copy_part(hash, 1, next, 1, 32)
     do level = 1, 3
-      call open_map(next, is_done)
-      if (is_done) call next_in_map(key, length, kind, rest, rest_length, is_done)
-      call check(is_done .and. kind == hashed, 'a folder below the main one')
-      call copy_part(rest, 25, next, 1, 32)
+      call open_map(reader, next, is_done)
+      if (is_done) call next_in_map(reader, is_done)
+      call check(is_done .and. reader%kind == hashed, 'a folder below the main one')
+      call copy_part(reader%rest, 25, next, 1, 32)
     end do
     call read_value(next, 0_int64, c(1:5000), is_done)
     call make_content(77, 0, 5000)
@@ -388,21 +390,21 @@ contains
   ! A map that leads to so many values that a start record tells the change instead of the log. The marks of cleaning go to the disk
   subroutine add_many()
     integer, parameter :: count = 300000
-    character(len=1) :: key(key_limit), text(2), bytes(8), hash(32), root(32)
+    character(len=1) :: key(7), text(2), bytes(8), hash(32), root(32)
     integer :: i, turn
     logical :: is_done
     text(1) = 'm'
     text(2) = 'm'
     do turn = 1, 2                     ! the first time the power goes away before the change is confirmed
       call leave_room()
-      call start_map()
+      call start_map(writer)
       do i = 1, count
         call put_number(bytes, 1, 1000000000_int64*turn + i)
         call put_value(bytes, hash)
         call make_key(i, key)
-        call add_to_map(key(1:7), hashed, hash)
+        call add_to_map(writer, key(1:7), hashed, hash)
       end do
-      call end_map(root, is_done)
+      call end_map(writer, root, is_done)
       call check(is_done, 'a map with many values')
       call set_name(text, names_map, root)
       if (turn == 1) writes_left = 3 + random(4)
@@ -438,15 +440,15 @@ contains
   subroutine compare_many(root, count)
     character(len=1), intent(in) :: root(:)
     integer, intent(in) :: count
-    character(len=1) :: key(key_limit), rest(rest_limit), bytes(8), wanted(8)
-    integer :: i, length, kind, rest_length
+    character(len=1) :: bytes(8), wanted(8)
+    integer :: i
     logical :: is_done
-    call open_map(root, is_done)
+    call open_map(reader, root, is_done)
     do i = 1, count
-      if (is_done) call next_in_map(key, length, kind, rest, rest_length, is_done)
-      call check(is_done .and. kind == hashed, 'an entry of many')
+      if (is_done) call next_in_map(reader, is_done)
+      call check(is_done .and. reader%kind == hashed, 'an entry of many')
       if (mod(i, 7) /= 0) cycle
-      call read_value(rest(1:32), 0_int64, bytes, is_done)
+      call read_value(reader%rest(1:32), 0_int64, bytes, is_done)
       call put_number(wanted, 1, 2000000000_int64 + i)
       call check(is_done .and. are_equal(bytes, wanted), 'one of many values')
     end do
@@ -643,38 +645,65 @@ contains
 
   subroutine compare_map()
     integer, parameter :: count = 20000
-    character(len=1) :: key(key_limit), rest(rest_limit), root(32), other(32)
-    integer :: i, j, m, key_length, kind, rest_length, first, turn
+    character(len=1) :: key(7), rest(8), root(32), other(32)
+    integer :: i, j, m, first, turn
     logical :: is_done
     do turn = 1, 3                     ! an empty map, one entry, many
       m = 0
       if (turn == 2) m = 1
       if (turn == 3) m = count
-      call start_map()
+      call start_map(writer)
       do i = 1, m
         call make_key(i, key)
         call put_number(rest, 1, int(i, int64)*i)
-        call add_to_map(key(1:7), inline, rest(1:8))
+        call add_to_map(writer, key(1:7), inline, rest(1:8))
       end do
-      call end_map(root, is_done)
+      call end_map(writer, root, is_done)
       call check(is_done, 'map')
-      call open_map(root, is_done)
+      call open_map(reader, root, is_done)
       call check(is_done, 'map is there')
       do i = 1, m
-        call next_in_map(key, key_length, kind, rest, rest_length, is_done)
-        call check(is_done .and. key_length == 7 .and. kind == inline .and. rest_length == 8, 'entry')
+        call next_in_map(reader, is_done)
+        call check(is_done .and. reader%key_length == 7 .and. reader%kind == inline .and. reader%rest_length == 8, 'entry')
         first = 0
         do j = 2, 7
-          first = 10*first + ichar(key(j)) - 48
+          first = 10*first + ichar(reader%key(j)) - 48
         end do
         call check(first == i, 'order of the map')
         call put_number(other, 1, int(i, int64)*i)
-        call check(are_equal(other(1:8), rest(1:8)), 'value of an entry')
+        call check(are_equal(other(1:8), reader%rest(1:8)), 'value of an entry')
       end do
-      call next_in_map(key, key_length, kind, rest, rest_length, is_done)
-      call check(is_done .and. kind == -1, 'end of the map')
+      call next_in_map(reader, is_done)
+      call check(is_done .and. reader%kind == -1, 'end of the map')
+      do i = 0, m + 1                  ! 0 and m + 1 are not in the map
+        if (mod(i, 41) > 0 .and. i <= m) cycle
+        call find_from(root, i, m)
+      end do
     end do
   end subroutine compare_map
+
+  subroutine find_from(root, i, m)     ! key i and the one that follows, then what follows a longer key
+    character(len=1), intent(in) :: root(:)
+    integer, intent(in) :: i, m
+    character(len=1) :: key(8), wanted(7)
+    integer :: turn, j, next
+    logical :: is_done
+    call make_key(i, key)
+    key(8) = 'a'
+    do turn = 0, 1
+      call open_map_at(reader, root, key(1:7 + turn), is_done)
+      next = max(1, i + turn)
+      do j = next, min(m, next + 1)
+        if (is_done) call next_in_map(reader, is_done)
+        call make_key(j, wanted)
+        call check(is_done .and. reader%key_length == 7, 'an entry behind a key')
+        call check(are_equal(reader%key(1:7), wanted), 'the first entry behind a key')
+      end do
+      if (next + 1 < m) cycle
+      if (is_done) call next_in_map(reader, is_done)
+      call check(is_done .and. reader%kind == -1, 'nothing is behind the last key')
+    end do
+  end subroutine find_from
 
   subroutine make_key(i, key)
     integer, intent(in) :: i

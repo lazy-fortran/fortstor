@@ -6,9 +6,9 @@ module names
   implicit none
   private
   public :: name_entry, name, name_count, name_limit, name_length, find_name, name_at, enter_name, set_name, remove_name, &
-            forget_removed, count_of, names_value, names_map, names_folder
+            forget_removed, count_of, names_value, names_map, names_folder, names_layers
 
-  integer, parameter :: names_value = 1, names_map = 2, names_folder = 3             ! what a name leads to
+  integer, parameter :: names_value = 1, names_map = 2, names_folder = 3, names_layers = 4  ! what a name leads to
   integer, parameter :: name_limit = 1000, name_length = 100
   type :: name_entry
     character(len=1) :: text(name_length)

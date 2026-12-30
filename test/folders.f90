@@ -6,13 +6,14 @@ program test_folders
   use byte_numbers, only: put_number, are_equal, copy_part
   use writing, only: trouble
   use values, only: put_value
-  use maps, only: start_map, end_map
+  use maps, only: map_writer, start_map, end_map
   use key_pages, only: memory_blocks, by_password
   use store, only: make_store
   use folders, only: entry, read_entry, add_entry, find_entry, change_entry, is_folder, is_file, is_link, is_valid_path
   use states, only: find_state, find_files, save_files, keep_state, can_be_kept, forget_states, shorten_history
   use checks, only: check, note
   implicit none
+  type(map_writer) :: writer
   integer, parameter :: names = 40, folder_time = 7
   integer(int64), parameter :: hour = 3600000000000_int64
   character(len=1) :: password(4), recovery(32), root(32), empty(32), wanted(32), path(20)
@@ -34,8 +35,8 @@ program test_folders
       seed((k - 1)*names + i) = 0
     end do
   end do
-  call start_map()
-  call end_map(empty, is_done)
+  call start_map(writer)
+  call end_map(writer, empty, is_done)
   call copy_part(empty, 1, root, 1, 32)
   call add_folder(2)
   call add_folder(3)
@@ -163,19 +164,19 @@ contains
     integer :: k, i, length
     logical :: is_done
     do k = 3, 1, -1
-      call start_map()
+      call start_map(writer)
       if (k < 3) call make_folder(hash, e)
       name(1) = achar(ichar('f') - k)  ! d in the main folder, e below it, both before the files
       if (k == 1) name(1) = 'd'
       if (k == 2) name(1) = 'e'
-      if (k < 3) call add_entry(name(1:1), e)
+      if (k < 3) call add_entry(writer, name(1:1), e)
       do i = 1, names
         if (seed((k - 1)*names + i) == 0) cycle
         call make_path(1, i, name, length)
         call make_file(seed((k - 1)*names + i), e)
-        call add_entry(name(1:length), e)
+        call add_entry(writer, name(1:length), e)
       end do
-      call end_map(hash, is_done)
+      call end_map(writer, hash, is_done)
       call check(is_done, 'a folder that is written once')
     end do
   end subroutine write_all

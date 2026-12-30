@@ -165,17 +165,21 @@ def entry(key, kind, rest):
     return struct.pack("<iiq", len(key), kind, len(rest)) + key + rest
 
 
+FULL_NODE = 65536
+
+
 def make_map(entries, put):
     """entries: key -> (kind, rest). put stores a node. Returns the hash of the root."""
     row = [(key, kind, rest, 1) for key, (kind, rest) in sorted(entries.items())]
     level = 0
     while True:
-        nodes, node = [], []
+        nodes, node, size = [], [], 16
         for item in row:
             node.append(item)
-            if zeros(item[0]) >= 7 * (level + 1) or len(node) == 1024:
+            size += len(entry(*item[:3]))
+            if zeros(item[0]) >= 7 * (level + 1) or size >= FULL_NODE:
                 nodes.append(node)
-                node = []
+                node, size = [], 16
         if node or not nodes:
             nodes.append(node)
         above = []
@@ -186,6 +190,24 @@ def make_map(entries, put):
         if len(nodes) == 1:
             return above[0][2][:32]
         row, level = above, level + 1
+
+
+def find_in_layers(layers, key, get):
+    """kind and rest of an entry in a list of maps, of which the first that has the key counts, or None"""
+    for k in range(0, len(layers), 40):
+        name, level = layers[k:k + 32], 1
+        while level:
+            node = get(name)
+            level, position, found = number(node, 0), 16, None
+            while position < len(node) and (found is None or found[0] < key):
+                *found, position = read_entry(node, position)
+            if found is None or found[0] < key:
+                break
+            name = found[2][:32]
+        else:
+            if found[0] == key:
+                return None if found[1] == REMOVED else (found[1], found[2])
+    return None
 
 
 def read_entry(content, position):
@@ -927,7 +949,7 @@ def check_disk(path, disk):
     record = stored.list if isinstance(stored, Pieces) else read_record(*stored[:2])
     check(f"{len(parts)} pieces end where the format says", len(parts) > 1 and [record[k:k + 32] for k in range(0, len(record), 40)] == parts)
     _, rest = store.names[b"nm"]
-    entries = {b"n%04d" % k: (INLINE, numbers(k)) for k in range(1, 3001)}
+    entries = {b"n%04d" % k + b"-" * (k % 7 * 150): (INLINE, numbers(k)) for k in range(1, 3001)}
     check("map", {key: (kind, value) for key, kind, value in read_map(rest[8:40], store.get)} == entries)
     check("the same map has the same hash", make_map(entries, sha) == rest[8:40])
 
@@ -953,14 +975,15 @@ def check_stress(path, length):
         store = Disk(file)
         count = number(store.get(store.names[b"count"][1][8:40]), 0) if store.names else 0
         chosen = sorted({1 + int.from_bytes(sha(numbers(k)), "little") % count for k in range(300)} | set(range(max(1, count - 50), count + 1))) if count else []
-        wrong = 0
+        wrong, layers = 0, store.get(store.names[b"pages"][1][8:40]) if store.names else b""
         for i in chosen:
             content = stress_content(i, length)
             try:
                 wrong += store.get(sha(content)) != content
+                wrong += find_in_layers(layers, content[:80], store.get) != (HASH, sha(content) + numbers(len(content)))
             except (Damaged, KeyError):
                 wrong += 1
-        check(f"{len(chosen)} of {count} contents", count > 0 and wrong == 0)
+        check(f"{len(chosen)} of {count} contents and their addresses in {len(layers) // 40} layers", count > 0 and wrong == 0)
 
 
 if __name__ == "__main__":

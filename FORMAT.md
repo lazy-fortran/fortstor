@@ -169,10 +169,14 @@ for each entry:
 - A value of up to 128 bytes is always inline, a larger one always a hash.
 - The key of an entry above the leaves is the last key of the node below.
 - **Node borders follow from the keys.** Let `z` be the number of zero bits at the start of the SHA-256 of a key, highest bit of its first byte first. On level `l` a node ends after
-  an entry whose key has `z >= 7 (l + 1)`, after 1024 entries, and at the end of the map. Nodes have 128 entries on average.
+  an entry whose key has `z >= 7 (l + 1)`, as soon as it has 64 KiB, and at the end of the map. Nodes have at most 128 entries on average.
 - Levels are added until one has a single node. That is the root, and its hash is the name of the map. The empty map is a leaf without entries.
 
 So two maps with the same entries are the same value, in whatever order they came about. Two maps are compared by descending only where hashes differ.
+
+**Layers.** A large map whose entries change at random keys is a value with a list of maps, the newest one first, at most 40. For each it has the hash of the map and the number of its entries (40 bytes).
+The first map that has a key says what it leads to, and `removed` there means that it leads to nothing. When the maps before one have as many entries together as it has, a writer joins them all into one.
+In doing so it drops what an older one of them says about the same key, and `removed` if no older map is left.
 
 `removed` appears in maps that are joined with others: in the map of names, and in a map of changes to another one. It remains until all places know it.
 
@@ -208,7 +212,7 @@ The items follow, each starting at a multiple of 8 with its kind and the size of
 | 1 value | the bytes. Small values need no pack at first |
 | 2 pack is there | hash of the pack, its address, size of its content (4 bytes), size of its records (4 bytes). All values of the changes before that are in no pack are in this one |
 | 3 pack is gone | hash of the pack |
-| 4 name | one entry in the form of a map. Inline: kind of what it names (8 bytes: 1 value, 2 map, 3 [folder](#folder)) and hash. `removed`: nothing follows the key |
+| 4 name | one entry in the form of a map. Inline: kind of what it names (8 bytes: 1 value, 2 map, 3 [folder](#folder), 4 [layers](#map)) and hash. `removed`: nothing follows the key |
 | 5 the log goes on | [address](#bare-disk) of the next change, only on a bare disk |
 | 6 list | hash of a value and its list of pieces |
 
