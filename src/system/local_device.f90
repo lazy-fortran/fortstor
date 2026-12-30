@@ -2,13 +2,13 @@
 module local_device
   use, intrinsic :: iso_fortran_env, only: int64
   use fortstd_status, only: status_t
-  use fortstd_system, only: file_t, file_info_t, file_open, file_close, file_lock, file_read_at, file_write_at, file_sync, &
-                            file_info, file_free_part, file_exists, folder_sync, name_rename, OPEN_READ_WRITE, CREATE_IF_MISSING, &
-                            CREATE_OR_EMPTY, random_bytes
+  use fortstd_system, only: file_t, file_info_t, file_open, file_close, file_lock, file_read_at, file_read_at_hand, file_write_at, &
+                            file_sync, file_info, file_free_part, file_exists, folder_sync, name_rename, OPEN_READ_WRITE, &
+                            CREATE_IF_MISSING, CREATE_OR_EMPTY, random_bytes
   implicit none
   private
-  public :: open_device, close_device, is_device_empty, device_read, device_write, device_sync, device_free, random_number_64, &
-            read_journal, append_journal, sync_journal, replace_journal
+  public :: open_device, close_device, is_device_empty, device_read, device_read_at_hand, device_write, device_sync, &
+            device_free, random_number_64, read_journal, append_journal, sync_journal, replace_journal
 
   type(file_t) :: disk, journal
   character(len=:), allocatable :: journal_name, folder
@@ -70,6 +70,18 @@ contains
     is_done = status%ok()
     bytes(got + 1:) = achar(0)
   end subroutine device_read
+
+  subroutine device_read_at_hand(at, bytes, is_done) ! not done: some of it is not in memory, or it cannot be read
+    integer(int64), intent(in) :: at
+    character(len=1), intent(inout), contiguous :: bytes(:)
+    logical, intent(out) :: is_done
+    type(status_t) :: status
+    integer(int64) :: got
+    logical :: is_at_hand
+    call file_read_at_hand(disk, at, bytes, size(bytes, kind=int64), got, is_at_hand, status)
+    is_done = is_at_hand .and. status%ok()
+    if (is_done) bytes(got + 1:) = achar(0)
+  end subroutine device_read_at_hand
 
   subroutine device_write(at, bytes, is_done)
     integer(int64), intent(in) :: at

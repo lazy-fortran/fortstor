@@ -1,6 +1,7 @@
 ! Reads of a store in a bucket for a program with many threads. The store serves one thread at a time, so a thread that waits for the
-! bucket with the lock of the program would stop all others. Instead, with the lock: only_present(.true.), read, only_present(.false.),
-! take_missing. Then without it: fetch_parts, and all again if a part was missing. Only for reading, never around a change.
+! bucket or the local disk with the lock of the program would stop all others. Instead, with the lock: only_present(.true.), read,
+! only_present(.false.), take_missing. Then without it: fetch_parts, and all again if a part was missing. Only for reading, never
+! around a change.
 module cold_reads
   use, intrinsic :: iso_fortran_env, only: int64
   use, intrinsic :: iso_c_binding, only: c_ptr, c_loc, c_f_pointer

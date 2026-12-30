@@ -7,7 +7,8 @@ module layered_disk
   use layer_table, only: region_state, part_bytes, block_bytes, region_blocks, piece_limit, region, is_remote, &
                          writer, next_object, seen_writer, open_table, load_table, save_table, note, sync_notes, shorten_journal, &
                          cut_region, add_piece, note_cut, note_bound, note_piece, note_remote, note_local, note_upload
-  use local_device, only: is_device_empty, device_read, device_write, device_sync, device_free, random_number_64
+  use local_device, only: is_device_empty, device_read, device_read_at_hand, device_write, device_sync, device_free, &
+                          random_number_64
   use object_list, only: name_of, read_list
   use objects, only: get_object, object_there
   use layer_lock, only: hold, release, wait_for_upload
@@ -21,9 +22,10 @@ module layered_disk
   integer(int64), parameter :: bound_step = 16777216_int64
   integer, parameter :: run_limit = 17, leaving_limit = 256
   integer(int64), parameter :: held_limit = 16384    ! blocks for the next start
-  type :: disk_parts                   ! that reads missed on the local device. Each is in one region
+  type :: disk_parts                   ! that reads missed in memory. Each is in one region
     integer :: count = 0, length(64) = 0
     integer(int64) :: at(64) = 0
+    logical :: is_far(64) = .false.    ! some of it has to come from the slow device, else from the local one
   end type disk_parts
   type(disk_parts) :: missing
   logical :: shall_wait = .true.       ! a read of the store fetches what is not here
@@ -193,7 +195,8 @@ contains
     call read_bytes(at, bytes, .true., is_done)
   end subroutine layered_read
 
-  ! For a program with many readers and one lock for its store. From now on a read that needs the slow device fails and is noted
+  ! For a program with many readers and one lock for its store. From now on a read that would have to wait for a device fails and is
+  ! noted, the local one too, as far as the system tells what it has in memory
   subroutine only_present(is_so)       ! with the lock of the program, like all of the store
     logical, intent(in) :: is_so
     shall_wait = .not. is_so
@@ -206,27 +209,39 @@ contains
     missing%count = 0
   end subroutine take_missing
 
-  subroutine note_missing(at, length)  ! what does not fit is noted when it is read again
+  subroutine note_missing(at, length, is_far)        ! what does not fit is noted when it is read again
     integer(int64), intent(in) :: at
     integer, intent(in) :: length
+    logical, intent(in) :: is_far      ! whole blocks come from there
     integer(int64) :: first, behind
-    first = at/block_bytes*block_bytes
-    behind = min((at + length + block_bytes - 1)/block_bytes*block_bytes, (at/part_bytes + 1)*part_bytes)
+    first = at
+    behind = min(at + length, (at/part_bytes + 1)*part_bytes)
+    if (is_far) first = at/block_bytes*block_bytes
+    if (is_far) behind = min((at + length + block_bytes - 1)/block_bytes*block_bytes, (at/part_bytes + 1)*part_bytes)
     associate (n => missing%count)
       if (any(missing%at(:n) == first .and. missing%length(:n) >= behind - first) .or. n == size(missing%at)) return
       n = n + 1
       missing%at(n) = first
       missing%length(n) = int(behind - first)
+      missing%is_far(n) = is_far
     end associate
   end subroutine note_missing
 
-  subroutine fetch_part(at, length, is_done)         ! to the local device, without the lock of the program
+  subroutine fetch_part(at, length, is_done)         ! to the local device and into memory, without the lock of the program
     integer(int64), intent(in) :: at
     integer, intent(in) :: length
     logical, intent(out) :: is_done
     character(len=1), allocatable :: b(:)
+    logical :: is_far
     allocate (b(length))
-    call read_bytes(at, b, .false., is_done)
+    call hold()
+    is_far = any(is_remote(at/block_bytes + 1:(at + length - 1)/block_bytes + 1))
+    call release()
+    if (is_far) then
+      call read_bytes(at, b, .false., is_done)
+    else                               ! without any lock. If the blocks go or change meanwhile, the read that follows tells
+      call device_read(at, b, is_done)
+    end if
   end subroutine fetch_part
 
   subroutine read_bytes(at, bytes, is_use, is_done)
@@ -244,12 +259,17 @@ contains
       now = min(size(bytes) - done, (first + blocks)*block_bytes - at - done)
       if (is_remote(first + 1) .and. is_use .and. .not. shall_wait) then
         call release()
-        call note_missing(at + done, int(size(bytes) - done))
+        call note_missing(at + done, int(size(bytes) - done), .true.)
         is_done = .false.
       else if (is_remote(first + 1)) then            ! gives the lock back
         call read_remote(first, blocks, at + done - first*block_bytes, bytes(done + 1:done + now), is_done)
       else
-        call device_read(at + done, bytes(done + 1:done + now), is_done)
+        if (shall_wait .or. .not. is_use) then
+          call device_read(at + done, bytes(done + 1:done + now), is_done)
+        else
+          call device_read_at_hand(at + done, bytes(done + 1:done + now), is_done)
+          if (.not. is_done) call note_missing(at + done, int(size(bytes) - done), .false.)
+        end if
         do b = first, first + blocks - 1
           if (is_use .and. is_held(b + 1)) call use_block(b)
         end do
