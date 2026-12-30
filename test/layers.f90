@@ -9,7 +9,7 @@ program test_layers
   use packs, only: p
   use names, only: set_name, find_name, name_at, names_layers, names_value
   use store, only: make_store, open_store, commit
-  use cleaning, only: clean
+  use cleaning, only: begin_cleaning, end_round
   use nodes, only: rest_limit, node_memory, node_reads, nodes_kept
   use layers, only: layered_map, new_layers, open_layers, change_layers, save_layers, find_in_layers, start_scan, next_in_scan, &
                     layer_limit, work
@@ -229,6 +229,7 @@ contains
   subroutine clean_up()                ! while layers are being joined. The regions with their nodes and with a value are full
     integer :: i, before, node_before
     character(len=1) :: kept(32), kept_name(1)
+    logical :: is_over
     do i = 1, 500                      ! cleaning removes what an unfinished merge has written
       if (work /= 3 .or. has_written()) exit
       call change(1 + random(keys), .true.)
@@ -246,7 +247,11 @@ contains
     if (x%count > 0) node_before = pack_of(x%hash(1:32), .true.)
     time = time + 1
     writes_left = -1
-    call clean(none, 0, time, is_done)
+    call begin_cleaning(time, is_done)
+    is_over = .not. is_done
+    do while (.not. is_over)
+      call end_round(is_over, is_done)
+    end do
     call check(is_done, 'clean')
     call check(pack_of(kept, .false.) /= before, 'cleaning moves a value')
     if (x%count > 0) call check(pack_of(x%hash(1:32), .true.) /= node_before, 'cleaning moves a node')

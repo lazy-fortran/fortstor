@@ -15,7 +15,7 @@ program test_store
   use names, only: set_name, remove_name, find_name, name_at, names_value, names_map, names_folder
   use store, only: make_store, find_version, open_store, commit, sum_up
   use recovery, only: recover_store
-  use cleaning, only: clean, restart
+  use cleaning, only: begin_cleaning, keep_value, end_round, give_up_cleaning, restart
   use regions, only: free_regions, room_left, region_size, take_region, continue_behind, for_packs, for_index, &
                      region_of, is_being_written
   use checks, only: check, note
@@ -75,6 +75,7 @@ program test_store
   call note('  power cuts and cleaning')
   if (can_seal() == 1) call check(freed > 5, 'cleaning freed regions several times')
   if (can_seal() == 1) call clean_folders()
+  if (can_seal() == 1) call break_off()
   call note('  folders after cleaning')
   if (can_seal() == 1) call add_many()
   call note('  more values than the log may tell')
@@ -293,6 +294,23 @@ contains
     end do
   end subroutine waste
 
+  subroutine clean(kept, count, time, is_done)       ! kept: hashes of values that are in use without a name
+    character(len=1), intent(in) :: kept(:)
+    integer, intent(in) :: count
+    integer(int64), intent(in) :: time
+    logical, intent(out) :: is_done
+    logical :: is_over
+    integer :: i
+    call begin_cleaning(time, is_done)
+    is_over = .not. is_done
+    do while (.not. is_over)
+      do i = 1, count
+        call keep_value(kept(32*i - 31:32*i))
+      end do
+      call end_round(is_over, is_done)
+    end do
+  end subroutine clean
+
   subroutine clean_up(is_cut)          ! sometimes the power goes away meanwhile
     logical, intent(in) :: is_cut
     logical :: is_done
@@ -366,6 +384,27 @@ contains
     time = time + 1
     call commit(time, is_done)
   end subroutine clean_folders
+
+  subroutine break_off()               ! the host gives up after values have moved
+    logical :: is_done, is_over
+    character(len=1) :: early(32)
+    call leave_room()
+    call waste(1)
+    call get_hash(waste_bytes, early)
+    call waste(100)
+    time = time + 1
+    call begin_cleaning(time, is_done)
+    call check(is_done, 'beginning of a cleaning')
+    call end_round(is_over, is_done)
+    call check(is_done .and. .not. is_over, 'values move in the first round')
+    call check(.not. has_value(early), 'and the index forgets others')
+    call give_up_cleaning()
+    time = time + 1
+    call commit(time, is_done)
+    call check(.not. is_done, 'no change after a cleaning that was given up')
+    call open_again(usual)
+    call check(has_value(early), 'the disk has the state before that cleaning')
+  end subroutine break_off
 
   subroutine put_folder(mode, size, hash)            ! with one entry, that leads to hash. Then hash is that of the folder
     integer, intent(in) :: mode, size
