@@ -1,8 +1,10 @@
-! The S3 client against test/s3/server.py, which checks each signature by itself and fails from time to time: test_s3 PORT
+! The S3 client against test/s3/server.py, which checks each signature by itself and fails from time to time:
+! test_s3 PORT FROZEN STOPPING, the last two are ports of test/s3/frozen.py
 program test_s3
   use, intrinsic :: iso_fortran_env, only: int64
   use fortstd_status, only: status_t, STD_ERR_DENIED, STD_ERR_NOT_FOUND
   use fortstd_string, only: string_list_t
+  use fortstd_system, only: time_steady
   use objects, only: open_objects, get_object, is_answering, object_failed, object_missing
   use s3, only: s3_bucket, s3_open, s3_get, s3_put, s3_remove, s3_list, s3_signature, date_text
   implicit none
@@ -98,6 +100,7 @@ program test_s3
 
   call check(asked('http://127.0.0.1:1', 'some place/none') == object_failed .and. .not. is_answering, 'the bucket is gone')
   call check(asked('http://127.0.0.1:'//trim(url), 'some place/none') == object_missing .and. is_answering, 'it is back')
+  call check_frozen()
   print '(a)', 'right: objects in a bucket'
 
 contains
@@ -110,6 +113,37 @@ contains
     call check(is_open, 'open the objects')
     call get_object(name, 0_int64, bytes, asked)
   end function asked
+
+  subroutine check_frozen()            ! a gateway that keeps the connection, while the second one works
+    character(len=:), allocatable :: large, gateways
+    character(len=300) :: frozen
+    integer(int64) :: start
+    integer :: k
+    allocate (character(len=16777216) :: large)
+    do k = 1, len(large)
+      large(k:k) = content(mod(k, len(content)) + 1:mod(k, len(content)) + 1)
+    end do
+    do k = 2, 3
+      call get_command_argument(k, frozen)
+      gateways = 'http://127.0.0.1:'//trim(frozen)//' http://127.0.0.1:'//trim(url)
+      ! after the fault of the first gateway the second one is asked first
+      if (k == 3) gateways = 'http://127.0.0.1:'//trim(url)//' http://127.0.0.1:'//trim(frozen)
+      call s3_open(b, gateways, 'pages', 'default', 'some-key', secret, status)
+      call check(status%ok(), 'open with a frozen gateway')
+      if (k == 3) then                 ! small answers still come, so the connection is one that was used before
+        call s3_get(b, 'empty', body, status)
+        call check(status%ok(), 'a small object')
+      end if
+      start = time_steady()
+      if (k == 2) call s3_put(b, 'large', large, status)
+      if (k == 3) call s3_get(b, 'large', body, status)
+      print '(a, f0.1)', 'seconds with a frozen gateway: ', 1d-9*(time_steady() - start)
+      call check(status%ok(), 'a large object')
+      call check(time_steady() - start < 25000000000_int64, 'the time until the other gateway is asked')
+      call check(time_steady() - start > 15000000000_int64, 'the frozen gateway was not asked')
+    end do
+    call check(body == large, 'bytes of a large object')
+  end subroutine check_frozen
 
   subroutine check(is_right, what)
     logical, intent(in) :: is_right
