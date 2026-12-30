@@ -1,7 +1,7 @@
 ! Index files are envelopes
 module index_files
   use, intrinsic :: iso_fortran_env, only: int64
-  use envelopes, only: kind_index, first_of_block
+  use envelopes, only: kind_index, first_of_block, in_first, in_others
   use regions, only: for_index
   use blocks, only: read_part
   use writing, only: write_envelope, trouble
@@ -9,7 +9,7 @@ module index_files
   private
   public :: index_block, index_first, write_index_file, read_index_block
 
-  integer, parameter :: index_block = 65520, index_first = 65392 ! content of a block, of the first one
+  integer, parameter :: index_block = in_others, index_first = in_first ! content of a block, of the first one
 
 contains
 

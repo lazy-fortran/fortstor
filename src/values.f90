@@ -10,7 +10,8 @@ module values
   use frames, only: frame_size, put_frame, read_frame
   use writing, only: write_envelope, trouble, trouble_full, trouble_damage, change_number
   use sorted_runs, only: index_table, make_index_table, clear_index_table, add_entry, find_entry, is_index_full, &
-                         double_memory
+                         double_memory, entry_size
+  use index_files, only: index_block
   use merges, only: flush_entries
   implicit none
   private
@@ -87,10 +88,11 @@ contains
       allocate (known_hash(32*known_slots))
       allocate (piece(largest_piece), rest(largest_piece), list(40*list_limit))
       allocate (part_hash(32*list_slots*list_limit), part_end(list_slots*list_limit))
-      blocks = int(min(990_int64, max(16_int64, disk_bytes()/17179869184_int64)))          ! at least 1 MiB in a file
-      files = int(min(16384_int64, 256 + disk_bytes()/(blocks*65536_int64)))
+      blocks = int(min(64880640_int64, max(1048576_int64, disk_bytes()/262144))/index_block)       ! of entries in a file
+      files = int(min(16384_int64, 256 + disk_bytes()/(int(blocks, int64)*index_block)))
       filter = min(67108864_int64, disk_bytes()/1024)            ! bytes in memory
-      call make_index_table(values_index, index_memory, blocks, files, 1 + int(filter/(blocks*1638)))
+      filter = 1 + filter/(int(blocks, int64)*(index_block/entry_size))                            ! files
+      call make_index_table(values_index, index_memory, blocks, files, int(filter))
       do i = 0, 255
         b(1) = achar(i)
         call get_hash(b, hash)

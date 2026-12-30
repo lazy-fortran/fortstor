@@ -10,6 +10,7 @@ program test_layers
   use names, only: set_name, find_name, name_at, names_layers, names_value
   use store, only: make_store, open_store, commit
   use cleaning, only: clean
+  use nodes, only: node_memory, node_reads, nodes_kept
   use layers, only: layered_map, new_layers, open_layers, change_layers, save_layers, find_in_layers, start_scan, next_in_scan, &
                     layer_limit, work
   use processor_ffi, only: can_seal
@@ -32,6 +33,7 @@ program test_layers
   do i = 1, size(junk)
     junk(i) = 'j'
   end do
+  node_memory = 200000                 ! about ten nodes, so that they come and go all the time
   call open_disk(1073741824)
   call make_store(without_key, none, 0, none, 1_int64, is_done)
   call check(is_done, 'store')
@@ -57,6 +59,8 @@ program test_layers
   call check(most <= 20, 'few layers')
   is_calm = .false.
   call note('  enough work on layers')
+  node_memory = 67108864
+  call search_twice()
   call check(cleaned >= 3, 'cleaning')
   work = 0                             ! until there is no room for another layer
   most = run(100)
@@ -96,6 +100,7 @@ contains
         call save(.true.)
       end if
       most = max(most, x%count)
+      call check(nodes_kept <= node_memory, 'room of the nodes')
       do i = 1, layer_limit - 1        ! no two layers share a reader
         do k = i + 1, layer_limit
           call check(x%slot(i) /= x%slot(k), 'readers of the layers')
@@ -108,6 +113,21 @@ contains
       if (random(25) == 0 .and. .not. is_calm) call open_again()
     end do
   end function run
+
+  subroutine search_twice()
+    integer :: i, k, kind, length, rest_length
+    integer(int64) :: before
+    do k = 1, 2
+      before = node_reads
+      do i = 1, keys
+        call make_key(i, length)
+        call find_in_layers(x, key(1:length), kind, rest, rest_length, is_done)
+        call check(is_done .and. (kind == inline .eqv. present(i) > 0), 'searching all keys')
+      end do
+      if (k == 1) call check(node_reads > before, 'the first search reads nodes')
+      if (k == 2) call check(node_reads == before, 'the second search reads none')
+    end do
+  end subroutine search_twice
 
   subroutine change(i, is_there)
     integer, intent(in) :: i

@@ -20,7 +20,7 @@ import tempfile
 PACK, INDEX, CHANGE, START, LIST, PACKS = 1, 2, 3, 4, 6, 7
 BYTES, PIECES = 1, 2
 REMOVED, INLINE, HASH, BELOW = 0, 1, 2, 3
-BLOCK, HEADER, TAG, PAGE, REGION = 65536, 128, 16, 4096, 1 << 26
+BLOCK, HEADER, TAG, PAGE, REGION = 8192, 128, 16, 4096, 1 << 26
 FIRST = BLOCK - HEADER - TAG
 OTHER = BLOCK - TAG
 
@@ -92,7 +92,7 @@ class Envelope:
         self.key, self.check = keys(domain_key, self.header[32:64])
         if number(self.header, 8) != kind or self.suite != (2 if domain_key else 1) or self.header[64:96] != self.check:
             raise Damaged("another kind, suite or key")
-        if self.size > FIRST + 1023 * OTHER:
+        if self.size > FIRST + (REGION // BLOCK - 1) * OTHER:
             raise Damaged("too large")
         self.end = (self.place(self.size - 1)[1] + 1 if self.size else start + HEADER) + TAG
         self.end += (start - self.end) % PAGE
@@ -235,7 +235,7 @@ def read_map(root, get):
 
 # Pack and index
 
-FRAME = 32768                 # a frame ends with the record that reaches it
+FRAME = 8192                  # a frame ends with the record that reaches it
 
 
 def make_pack(records, count, holds_nodes):
@@ -278,7 +278,7 @@ def read_record(pack, place):
     return frame[inner:inner + size]
 
 
-LINE, IN_FIRST, IN_OTHER, LEVELS, RUNS, WIDTH = 40, 1634, 1638, 12, 9, 4
+LINE, IN_FIRST, IN_OTHER, LEVELS, RUNS, WIDTH = 40, 201, 204, 12, 9, 4
 
 
 def order(name):
@@ -288,7 +288,10 @@ def order(name):
 
 def place_of(n):
     """of entry n from 0"""
-    return LINE * n if n < IN_FIRST else FIRST + LINE * (n - IN_FIRST)
+    if n < IN_FIRST:
+        return LINE * n
+    block, k = divmod(n - IN_FIRST, IN_OTHER)
+    return FIRST + OTHER * block + LINE * k
 
 
 def block_starts(n):
@@ -310,10 +313,10 @@ def make_index(entries):
         words[word] |= bits
     head = b"".join(names[k][:8] for k in block_starts(len(names))) + struct.pack(f"<{len(words)}Q", *words)
     lines = [name[:24] + numbers(8 * pack + kind, place) for name in names for pack, place, kind in [entries[name]]]
-    first = b"".join(lines[:IN_FIRST])
-    if len(lines) > IN_FIRST:
-        first = fill(first, FIRST)
-    return first + b"".join(lines[IN_FIRST:]) + head, names[-1][:24]
+    content = b""
+    for k in range(len(lines)):
+        content = content.ljust(place_of(k), b"\0") + lines[k]
+    return content + head, names[-1][:24]
 
 
 def find_in_file(index, n, name):
@@ -744,7 +747,7 @@ def check_envelope(work):
                     n = rnd.randint(0, size - a)
                     good &= e.read(a, n) == content[a:a + n]
         check(suite + "sizes at the borders of blocks, whole and in parts", good)
-        used = HEADER + 300000 + 5 * TAG
+        used = HEADER + 300000 + 37 * TAG
 
         def refused(changed, other_key=key):
             with open(f"{work}/e", "wb") as file:
@@ -799,7 +802,7 @@ def check_map():
 
 def check_index(work):
     rnd = random.Random(4)
-    for n in 1, 1634, 1635, 3272, 3273, 100000:
+    for n in 1, 201, 202, 405, 406, 20000:
         entries = {sha(numbers(n, k)): (k % 5 + 1, k << 26 | k % 99, BYTES) for k in range(n)}
         with open(f"{work}/i", "wb") as file:
             file.write(seal(INDEX, make_index(entries)[0], None, bytes(32)))

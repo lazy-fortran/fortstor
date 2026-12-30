@@ -125,7 +125,7 @@ The first large user has more than 100 million web pages, most of them a few KiB
 | Need | Way |
 |---|---|
 | 10 billion contents in a vault | the index is a set of sorted runs on the disk that are merged in levels, see [Index](FORMAT.md#index) |
-| many small contents | those stored together are compressed together with Zstandard from [fortzip](https://github.com/lazy-fortran/fortzip) in [frames](FORMAT.md#pack) of 32 KiB that can be read alone. The hash is that of the original bytes. What does not shrink stays as it is |
+| many small contents | those stored together are compressed together with Zstandard from [fortzip](https://github.com/lazy-fortran/fortzip) in [frames](FORMAT.md#pack) of 8 KiB that can be read alone. The hash is that of the original bytes. What does not shrink stays as it is |
 | many changes at random keys | [layers](FORMAT.md#map): recent changes are small maps of their own, which are joined later, so that a change does not rewrite a path from leaf to root |
 | versions of an entry | keys that end with a time. Equal contents are stored once |
 | maps that change all the time | their nodes lie in packs of their own, so that old ones go by whole packs and values stay where they are |
@@ -152,13 +152,29 @@ A million contents of 200 bytes, each under an address of 80 random letters in a
 | layers afterwards | 6 |
 | finding a random address and reading its content | 0.8 ms |
 
-A search looks through all layers until one has the key, so a key that is not there costs most. A filter for each layer, as the index files have, avoids this. It comes with the crawler, which asks for many addresses that nobody knows yet.
+A search looks through all layers until one has the key, so a key that is not there costs most. The nodes of maps that searches need stay in memory. Blocks and frames have 8 KiB, because reading a small content reads one of each. With 60,000 contents of 3 KB in the memory of Linux, on a busy machine:
+
+| Blocks / frames | Nodes in memory | Reading a content | A key that is not there |
+|---|---|---|---|
+| 64 / 32 KiB | no | 271 us | 127 us |
+| 64 / 32 KiB | yes | 142 us | 28 us |
+| 16 / 16 KiB | yes | 80 us | 26 us |
+| 8 / 8 KiB | yes | 59 us | 28 us |
+
+The file system below costs little unless changes are small. The store on a pair of SSDs, median of three runs with contents of 3 KB:
+
+| | btrfs with compression | btrfs without copies on writing | bare device |
+|---|---|---|---|
+| storing, 1000 in a change | 39 us | 37 us | 36 us |
+| storing, 10 in a change | 272 us | 231 us | 150 us |
+| written for 9 MB in changes of 10 | 32 MB | 37 MB | 17 MB |
+| reading from the SSD | 232 us | 223 us | 274 us |
 
 Each way is measured with 100 million entries before the format takes it in. The index with 100 million entries, without encryption, on an SSD:
 
 | | |
 |---|---|
-| finding a content | 2.0 blocks of 64 KiB, 30 us if the system has them in memory |
+| finding a content, with blocks of 64 KiB | 2.0 blocks, 30 us if the system has them in memory |
 | finding that there is none | 1.0 block, 16 us |
 | opening and the first search | 26 ms |
 | adding | 0.6 us for each entry, at most 0.8 s at once |

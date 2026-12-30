@@ -1,4 +1,4 @@
-! The records of a pack stand in frames of about 32 KiB, which are compressed as a whole, see "Pack" in FORMAT.md. So many small
+! The records of a pack stand in frames of about 8 KiB, which are compressed as a whole, see "Pack" in FORMAT.md. So many small
 ! values shrink together, and reading one of them reads one frame.
 module frames
   use, intrinsic :: iso_fortran_env, only: int64
@@ -10,7 +10,7 @@ module frames
   private
   public :: frame_size, frame_head, largest_frame, put_frame, read_frame
 
-  integer, parameter :: frame_size = 32768           ! a frame ends with the record that reaches it
+  integer, parameter :: frame_size = 8192            ! a frame ends with the record that reaches it
   integer, parameter :: frame_head = 8               ! bytes of the records, bytes in the pack
   integer, parameter :: largest_frame = 4227072      ! with a piece of 4 MiB as the last record
   character(len=1), allocatable :: packed(:), raw(:)

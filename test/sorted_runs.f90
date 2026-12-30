@@ -8,7 +8,7 @@ program test_sorted_runs
                          load_index_table, saved_size, entry_count, file_size
   use merges, only: flush_entries
   implicit none
-  integer, parameter :: key_limit = 40000, memory = 500, places = 260, blocks = 2
+  integer, parameter :: key_limit = 40000, memory = 500, places = 260, blocks = 16
   type(index_table) :: t
   integer(int64) :: now(key_limit), safe(key_limit)
   character(len=1), allocatable :: saved(:)
@@ -17,7 +17,7 @@ program test_sorted_runs
   logical :: has_equal_starts
 
   call make_index_table(t, memory, blocks, places, 20)
-  call open_places(places, file_size(1634 + (blocks - 1)*1638))
+  call open_places(places, file_size(201 + (blocks - 1)*204))
   allocate (saved(200000))
   has_equal_starts = .false.
   call test_all()

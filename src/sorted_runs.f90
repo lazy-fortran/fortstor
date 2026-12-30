@@ -97,11 +97,11 @@ contains
     r = (entries + 7)/8
   end function words_of
 
-  function entry_place(n) result(r)    ! of entry n from 0. The first block has a little room behind its entries
+  function entry_place(n) result(r)    ! of entry n from 0. A block may have a little room behind its entries
     integer, intent(in) :: n
     integer :: r
     r = n*entry_size
-    if (n >= in_first) r = index_first + (n - in_first)*entry_size
+    if (n >= in_first) r = index_first + (n - in_first)/in_others*index_block + mod(n - in_first, in_others)*entry_size
   end function entry_place
 
   function head_place(entries) result(r)             ! of fences and filter
