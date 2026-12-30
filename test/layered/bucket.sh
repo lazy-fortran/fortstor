@@ -33,4 +33,12 @@ new=$(count "the loss of the file" 1000) || { echo "$new"; exit 1; }
 [ "$new" = $((last + 2000)) ] || fail "$new contents instead of $((last + 2000)) without the file"
 within "after the loss"
 tail -1 "$folder/out"
+rm "$store" "$store.journal"
+for threads in 1 16; do                 # with an answer after 10 ms, one after the other could not read more than 100 a second
+  "$stress" "$store" 64 threads 1600 3000 $threads > "$folder/out" 2>&1 || fail "$threads threads: $(cat "$folder/out")"
+  tail -1 "$folder/out"
+  within "$threads threads"
+done
+rate=$(sed -n 's/^reads per s: *\([0-9]*\).*/\1/p' "$folder/out")
+[ "$rate" -gt 200 ] || fail "$rate reads per s by 16 threads: they wait for each other"
 echo "right: all is made again from the objects"

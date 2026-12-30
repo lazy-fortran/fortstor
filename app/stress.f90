@@ -1,10 +1,14 @@
 ! Writes made-up contents into an open store, each under an address of 80 letters in a layered map, or checks them:
-! fortstor-stress FILE GIB write|check|read|missing COUNT [LENGTH [CHANGE]]
+! fortstor-stress FILE GIB write|check|read|missing|threads COUNT [LENGTH [CHANGE]]
+! threads: CHANGE threads read at the same time, and none waits for the bucket with the lock.
 ! With FORTSTOR_URL, FORTSTOR_BUCKET, FORTSTOR_REGION, FORTSTOR_KEY, FORTSTOR_SECRET, FORTSTOR_PREFIX and FORTSTOR_LOCAL_MIB in the
 ! environment everything lies in a bucket, and the file holds a limited part.
 ! May be killed at any moment. Afterwards everything up to the number that the name count leads to has to be there.
 program stress
   use, intrinsic :: iso_fortran_env, only: int64, real64
+  use, intrinsic :: iso_c_binding, only: c_ptr, c_loc, c_f_pointer
+  use fortstd_parallel, only: background_t, background_start, background_wait, lock_t, lock_take, lock_give
+  use cold_reads, only: disk_parts, only_present, take_missing, fetch_parts
   use store_disk, only: open_disk, open_layered_disk, close_disk, upload_disk, bucket_place
   use byte_numbers, only: number_at, put_number, get_hash, are_equal
   use key_pages, only: without_key
@@ -27,6 +31,11 @@ program stress
   integer(int64) :: count, last, done, i, ticks, rate, begin, opened
   integer :: gib, length, batch, k, version
   logical :: is_right, is_done
+  type(lock_t), save :: lock
+  type :: reader
+    integer(int64) :: seed = 0, rounds = 0
+    integer(int64), allocatable :: ticks(:)
+  end type reader
 
   call get_command_argument(1, path)
   gib = int(argument(2, 0_int64))
@@ -57,6 +66,7 @@ program stress
   if (what == 'check') call check_some()
   if (what == 'read') call read_some(.false.)
   if (what == 'missing') call read_some(.true.)
+  if (what == 'threads') call read_in_threads()
   is_done = .true.
   if (what == 'write') call upload_disk(is_done)
   if (.not. is_done) error stop 'the upload fails'
@@ -232,6 +242,81 @@ contains
     call system_clock(ticks)
     print '(3a, f9.1)', trim(what), ', us each: ', '', 1d6*real(ticks - begin, real64)/rate/max(1_int64, count)
   end subroutine read_some
+
+  subroutine read_in_threads()
+    type(background_t) :: threads(batch)
+    type(reader), target :: r(batch)
+    integer(int64), allocatable :: all_ticks(:)
+    integer(int64) :: t
+    integer :: n, j
+    call system_clock(begin)
+    do n = 1, batch
+      r(n)%seed = 88172645463325252_int64 + 7919*n
+      allocate (r(n)%ticks(max(1_int64, count/batch)))
+      call background_start(threads(n), read_alone, c_loc(r(n)))
+    end do
+    allocate (all_ticks(0))
+    do n = 1, batch
+      call background_wait(threads(n))
+      all_ticks = [all_ticks, r(n)%ticks]
+    end do
+    call system_clock(ticks)
+    do n = 2, size(all_ticks)
+      t = all_ticks(n)
+      do j = n - 1, 1, -1
+        if (all_ticks(j) <= t) exit
+        all_ticks(j + 1) = all_ticks(j)
+      end do
+      all_ticks(j + 1) = t
+    end do
+    n = size(all_ticks)
+    print '(a, f9.1, 3(a, f9.3), a, f6.2)', 'reads per s: ', n*real(rate, real64)/(ticks - begin), '  ms median: ', &
+      1d3*all_ticks((n + 1)/2)/rate, '  99 %: ', 1d3*all_ticks(max(1, n*99/100))/rate, '  longest: ', 1d3*all_ticks(n)/rate, &
+      '  rounds each: ', real(sum(r%rounds), real64)/n
+  end subroutine read_in_threads
+
+  subroutine read_alone(context)
+    type(c_ptr), intent(in) :: context
+    type(reader), pointer :: r
+    type(disk_parts) :: parts
+    integer(int64) :: started, ended
+    integer :: n, round
+    logical :: is_read
+    call c_f_pointer(context, r)
+    do n = 1, size(r%ticks)
+      call turn(r%seed)
+      call system_clock(started)
+      do round = 1, 65
+        r%rounds = r%rounds + 1
+        call lock_take(lock)
+        call only_present(round < 65)
+        call read_one(1 + mod(ishft(r%seed, -1), max(1_int64, last)), is_read)
+        call only_present(.false.)
+        call take_missing(parts)
+        call lock_give(lock)
+        if (is_read) exit
+        if (parts%count == 0) error stop 'a content cannot be read'
+        call fetch_parts(parts, is_read)
+        if (.not. is_read) error stop 'the bucket does not answer'
+      end do
+      call system_clock(ended)
+      r%ticks(n) = ended - started
+    end do
+  end subroutine read_alone
+
+  subroutine read_one(number, is_read)
+    integer(int64), intent(in) :: number
+    logical, intent(out) :: is_read
+    integer :: n, kind, rest_length
+    call make_content(number, n)
+    call find_in_layers(addresses, b(1:address_length), kind, rest, rest_length, is_read)
+    if (.not. is_read) return
+    if (kind /= hashed) error stop 'an address is missing'
+    hash = rest(1:32)
+    call read_value(hash, 0_int64, c(1:n), is_read)
+    if (.not. is_read) return
+    if (.not. are_equal(b(1:n), c(1:n))) error stop 'a content has other bytes'
+  end subroutine read_one
 
   subroutine check_some()              ! count of them at random, and the last ones
     integer :: n, kind, rest_length
