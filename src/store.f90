@@ -7,7 +7,7 @@ module store
   use byte_numbers, only: number_at, put_number, copy_part, clear_part, are_equal
   use envelopes, only: envelope, stored_size, unit, largest_content, kind_change, kind_start, kind_list, kind_packs
   use regions, only: region_size, region_count, open_regions, take_all_regions, clear_marks, mark_region, take_region, &
-                     take_place, continue_behind, next_place, for_packs, for_index, for_nodes
+                     free_unused, take_place, continue_behind, next_place, for_packs, for_index, for_nodes
   use blocks, only: open_blocks, set_domain_key, read_envelope
   use writing, only: trouble, trouble_disk, trouble_full, trouble_damage, open_writing, write_envelope, wait_for_disk, &
                      change_number
@@ -189,6 +189,7 @@ contains
     if (is_done .and. is_checked) call check_start(is_done)
     if (is_done) call write_start(time, is_done)
     if (.not. is_done) return
+    call free_unused()                 ! now neither of the two records leads there
     new_packs = 0
     is_large = .false.
     call forget_new_files(values_index)

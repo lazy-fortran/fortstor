@@ -1,0 +1,152 @@
+! The slow part of a layered disk: objects in a bucket whose names begin with a prefix. Several threads may ask at the same time
+module objects
+  use, intrinsic :: iso_fortran_env, only: int64
+  use, intrinsic :: iso_c_binding, only: c_loc, c_f_pointer
+  use fortstd_parallel, only: lock_t, bell_t, lock_take, lock_give, bell_wait, bell_ring
+  use fortstd_status, only: status_t, STD_ERR_NOT_FOUND
+  use fortstd_string, only: string_list_t
+  use s3, only: s3_bucket, s3_open, s3_get, s3_put, s3_remove, s3_list
+  implicit none
+  private
+  public :: open_objects, put_object, get_object, get_whole_object, remove_object, list_objects, object_there, object_missing, &
+            object_failed
+
+  integer, parameter :: object_there = 0, object_missing = 1, object_failed = 2, connections = 16
+  type(s3_bucket), target :: bucket(connections)
+  logical :: is_taken(connections) = .false.
+  type(lock_t) :: lock
+  type(bell_t) :: bell
+  character(len=:), allocatable :: prefix
+
+contains
+
+  subroutine open_objects(url, name, region, key, secret, before, is_done)       ! before: the prefix, with its / at the end
+    character(len=*), intent(in) :: url, name, region, key, secret, before
+    logical, intent(out) :: is_done
+    type(status_t) :: status
+    integer :: i
+    prefix = before
+    is_done = .true.
+    do i = 1, connections              ! each connects when it is first needed
+      call s3_open(bucket(i), url, name, region, key, secret, status)
+      is_done = is_done .and. status%ok()
+    end do
+  end subroutine open_objects
+
+  subroutine take(i)
+    integer, intent(out) :: i
+    call lock_take(lock)
+    do
+      do i = 1, connections
+        if (.not. is_taken(i)) exit
+      end do
+      if (i <= connections) exit
+      call bell_wait(bell, lock)
+    end do
+    is_taken(i) = .true.
+    call lock_give(lock)
+  end subroutine take
+
+  subroutine give(i)
+    integer, intent(in) :: i
+    call lock_take(lock)
+    is_taken(i) = .false.
+    call bell_ring(bell)
+    call lock_give(lock)
+  end subroutine give
+
+  subroutine put_object(name, b, is_done)
+    character(len=*), intent(in) :: name
+    character(len=1), intent(in), target, contiguous :: b(:)
+    logical, intent(out) :: is_done
+    type(status_t) :: status
+    character(len=size(b)), pointer :: text
+    integer :: i
+    call c_f_pointer(c_loc(b), text)
+    call take(i)
+    call s3_put(bucket(i), prefix//name, text, status)
+    call give(i)
+    is_done = status%ok()
+  end subroutine put_object
+
+  subroutine get_object(name, first, b, answer)      ! as many bytes as b has, from the byte first on, which counts from 0
+    character(len=*), intent(in) :: name
+    integer(int64), intent(in) :: first
+    character(len=1), intent(inout) :: b(:)
+    integer, intent(out) :: answer
+    character(len=:), allocatable :: text
+    type(status_t) :: status
+    integer :: i, n
+    n = size(b)
+    call take(i)
+    call s3_get(bucket(i), prefix//name, text, status, first, first + n - 1)
+    call give(i)
+    answer = answer_of(status)
+    if (answer == object_there) then
+      if (len(text) /= n) answer = object_failed
+    end if
+    if (answer /= object_there) return
+    do i = 1, n
+      b(i) = text(i:i)
+    end do
+  end subroutine get_object
+
+  subroutine get_whole_object(name, b, answer)
+    character(len=*), intent(in) :: name
+    character(len=1), allocatable, intent(out) :: b(:)
+    integer, intent(out) :: answer
+    character(len=:), allocatable :: text
+    type(status_t) :: status
+    integer :: i
+    call take(i)
+    call s3_get(bucket(i), prefix//name, text, status)
+    call give(i)
+    answer = answer_of(status)
+    if (answer /= object_there) return
+    allocate (b(len(text)))
+    do i = 1, len(text)
+      b(i) = text(i:i)
+    end do
+  end subroutine get_whole_object
+
+  function answer_of(status) result(r)
+    type(status_t), intent(in) :: status
+    integer :: r
+    r = object_failed
+    if (status%ok()) r = object_there
+    if (status%code == STD_ERR_NOT_FOUND) r = object_missing
+  end function answer_of
+
+  subroutine remove_object(name, is_done)
+    character(len=*), intent(in) :: name
+    logical, intent(out) :: is_done
+    type(status_t) :: status
+    integer :: i
+    call take(i)
+    call s3_remove(bucket(i), prefix//name, status)
+    call give(i)
+    is_done = status%ok()
+  end subroutine remove_object
+
+  subroutine list_objects(after, names, is_last, is_done)        ! names of another length are not ours and come out cut
+    character(len=*), intent(in) :: after
+    character(len=16), allocatable, intent(out) :: names(:)
+    logical, intent(out) :: is_last, is_done
+    type(string_list_t) :: found
+    type(status_t) :: status
+    integer(int64), allocatable :: sizes(:)
+    character(len=:), allocatable :: behind
+    integer :: i
+    behind = ''
+    if (after /= '') behind = prefix//trim(after)
+    call take(i)
+    call s3_list(bucket(i), prefix, behind, found, sizes, is_last, status)
+    call give(i)
+    is_done = status%ok()
+    allocate (names(found%n))
+    do i = 1, found%n
+      names(i) = found%items(i)%s(len(prefix) + 1:)
+    end do
+    is_last = is_last .or. found%n == 0
+  end subroutine list_objects
+end module objects

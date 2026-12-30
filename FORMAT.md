@@ -313,6 +313,25 @@ A store without a key uses suite 1, and both key pages are zeros.
 
 The recovery key has 32 letters of `0123456789abcdefghjkmnpqrstvwxyz`, which are 160 random bits.
 
+## Store in a bucket
+
+The bytes of a [bare disk](#bare-disk) in objects, whose names begin with a prefix that the user chooses.
+
+An object holds bytes of one region that follow one another, and never changes. Its name is its number in 16 hexadecimal digits: 22 random bits of the local device that wrote it, then 40 bits that count.
+
+The object `now` is the list. It tells one state of the disk and is replaced as a whole. All numbers have 8 bytes:
+
+| Bytes | Content |
+|---|---|
+| 0-7 | `fslayer1` |
+| 8-15 | random number of the local device that wrote it |
+| 16-23 | the next number that counts |
+| 24-31 | bytes of the middle part |
+| middle part | for each region with content: its number, its length in bytes, the number of its pieces, and for each piece where it begins in the region and the number of its object |
+| last 32 | SHA-256 of all before |
+
+A piece ends where the next one begins, the last one at the length of the region. Its object may be longer, and then the rest is not used. What no piece holds is 0. Objects that the list does not name are left from an upload that was cut off.
+
 ## Example
 
 `test/example` has two domains with the same content, one in suite 1 and one in suite 2 with the 32 bytes 0, 1, ..., 31 as its key.

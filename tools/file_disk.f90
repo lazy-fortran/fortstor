@@ -3,7 +3,7 @@ module store_disk
   use, intrinsic :: iso_fortran_env, only: int64
   implicit none
   private
-  public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, open_disk
+  public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, free_region, is_region_ready, open_disk
 
   integer(int64), parameter :: of_a_stick = 98304_int64*512
   integer(int64) :: base = 0, total = 0
@@ -75,6 +75,17 @@ contains
     logical, intent(out) :: is_done
     is_done = .false.
   end subroutine flush_disk
+
+  subroutine free_region(address)      ! nothing is changed here
+    integer(int64), intent(in) :: address
+    if (address < 0) error stop "no region"
+  end subroutine free_region
+
+  function is_region_ready(address) result(is_ready)
+    integer(int64), intent(in) :: address
+    logical :: is_ready
+    is_ready = address < 0
+  end function is_region_ready
 
   subroutine random_bytes(b)           ! only what is written needs them
     character(len=1), intent(inout) :: b(:)

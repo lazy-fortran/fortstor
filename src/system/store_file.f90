@@ -1,17 +1,28 @@
-! A store in one file or on a device, by fortstd on Linux, macOS and Windows. The file grows as far as it is written, up to the
-! size that was given at the start
+! A store in one file or on a device, by fortstd on Linux, macOS and Windows. Either all of it is there, and the file grows as far
+! as it is written, or objects in a bucket hold everything and the file only what is new or often used, within a limit
 module store_disk
   use, intrinsic :: iso_fortran_env, only: int64
   use fortstd_status, only: status_t
-  use fortstd_system, only: file_t, file_open, file_close, file_lock, file_read_at, file_write_at, file_sync, folder_sync, &
-                            OPEN_READ_WRITE, CREATE_IF_MISSING, system_bytes => random_bytes
+  use fortstd_system, only: file_t, file_open, file_close, file_lock, file_read_at, file_write_at, file_sync, file_free_part, &
+                            folder_sync, OPEN_READ_WRITE, CREATE_IF_MISSING, system_bytes => random_bytes
+  use layer_table, only: part_bytes
+  use layer_thread, only: start_uploads, stop_uploads, finish_upload
+  use layered_disk, only: open_layered, layered_read, layered_write, layered_flush, layered_free, is_layered_ready, layered_room
+  use local_device, only: open_device, close_device
+  use objects, only: open_objects
   implicit none
   private
-  public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, open_disk, close_disk
+  public :: disk_bytes, read_disk, write_disk, flush_disk, free_region, is_region_ready, random_bytes, open_disk, close_disk, &
+            open_layered_disk, room_on_disk, upload_disk, bucket_place
+
+  type :: bucket_place                 ! names of objects begin with prefix, which ends with /
+    character(len=:), allocatable :: url, name, region, key, secret, prefix
+  end type bucket_place
 
   type(file_t) :: disk
   integer(int64) :: total = 0
   logical :: is_failing = .false.      ! a flush that failed once may have lost data, and the next one does not tell
+  logical :: is_layered = .false.
 
 contains
 
@@ -35,8 +46,30 @@ contains
     is_failing = .false.
   end subroutine open_disk
 
-  subroutine close_disk()
+  ! The file holds at most local_bytes, and beside it lies a journal of some MiB. If both are missing, the store is made again from
+  ! the objects. Only one program at a time may write to a bucket place
+  subroutine open_layered_disk(path, length, local_bytes, place, is_there)
+    character(len=*), intent(in) :: path
+    integer(int64), intent(in) :: length, local_bytes
+    type(bucket_place), intent(in) :: place
+    logical, intent(out) :: is_there
+    call close_disk()
+    call open_objects(place%url, place%name, place%region, place%key, place%secret, place%prefix, is_there)
+    if (is_there) call open_device(path, is_there)
+    if (.not. is_there) return
+    call open_layered(int(length/part_bytes), local_bytes, is_there)
+    if (is_there) call start_uploads(is_there)
+    if (.not. is_there) call close_device()
+    if (.not. is_there) return
+    total = length
+    is_layered = .true.
+  end subroutine open_layered_disk
+
+  subroutine close_disk()              ! what was not uploaded waits in the file
     type(status_t) :: ignored
+    if (is_layered) call stop_uploads()
+    if (is_layered) call close_device()
+    is_layered = .false.
     call file_close(disk, ignored)
   end subroutine close_disk
 
@@ -45,6 +78,18 @@ contains
     r = total
   end function disk_bytes
 
+  function room_on_disk() result(r)    ! bytes that can be written at once. Without a limit it is the size of the store
+    integer(int64) :: r
+    r = total
+    if (is_layered) r = layered_room()
+  end function room_on_disk
+
+  subroutine upload_disk(is_done)      ! returns when the objects hold everything written so far
+    logical, intent(out) :: is_done
+    is_done = .true.
+    if (is_layered) call finish_upload(is_done)
+  end subroutine upload_disk
+
   subroutine read_disk(at, bytes, is_done)           ! what was never written is 0
     integer(int64), intent(in) :: at
     character(len=1), intent(inout), contiguous :: bytes(:)
@@ -52,7 +97,8 @@ contains
     type(status_t) :: status
     integer(int64) :: got
     is_done = at >= 0 .and. at + size(bytes) <= total
-    if (.not. is_done) return
+    if (is_done .and. is_layered) call layered_read(at, bytes, is_done)
+    if (.not. is_done .or. is_layered) return
     call file_read_at(disk, at, bytes, size(bytes, kind=int64), got, status)
     is_done = status%ok()
     bytes(got + 1:) = achar(0)
@@ -64,17 +110,37 @@ contains
     logical, intent(out) :: is_done
     type(status_t) :: status
     is_done = at >= 0 .and. at + size(bytes) <= total .and. .not. is_failing
-    if (is_done) call file_write_at(disk, at, bytes, size(bytes, kind=int64), status)
-    is_done = is_done .and. status%ok()
+    if (is_done .and. is_layered) call layered_write(at, bytes, is_done)
+    if (.not. is_done .or. is_layered) return
+    call file_write_at(disk, at, bytes, size(bytes, kind=int64), status)
+    is_done = status%ok()
   end subroutine write_disk
 
   subroutine flush_disk(is_done)
     logical, intent(out) :: is_done
     type(status_t) :: status
+    if (is_layered) then
+      call layered_flush(is_done)
+      return
+    end if
     if (.not. is_failing) call file_sync(disk, status)
     is_failing = is_failing .or. .not. status%ok()
     is_done = .not. is_failing
   end subroutine flush_disk
+
+  subroutine free_region(address)      ! nothing needs its 64 MiB any more. A file system that cannot free them keeps them
+    integer(int64), intent(in) :: address
+    type(status_t) :: ignored
+    if (is_layered) call layered_free(address)
+    if (.not. is_layered) call file_free_part(disk, address, part_bytes, ignored)
+  end subroutine free_region
+
+  function is_region_ready(address) result(is_ready)             ! for new content. An upload may still read the old one
+    integer(int64), intent(in) :: address
+    logical :: is_ready
+    is_ready = .true.
+    if (is_layered) is_ready = is_layered_ready(address)
+  end function is_region_ready
 
   subroutine random_bytes(b)
     character(len=1), intent(inout), contiguous :: b(:)

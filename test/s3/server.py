@@ -3,12 +3,15 @@
 with 503 and closes every eleventh connection after the answer without saying so. Prints its port."""
 import hashlib
 import hmac
+import os
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.sax.saxutils import escape
 
 KEY, SECRET = "some-key", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 objects, requests = {}, [0]
+DELAY = float(os.environ.get("DELAY", 0))         # seconds before each answer, as for a distant server
 
 
 def sign(key, text):
@@ -50,6 +53,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle_any(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         requests[0] += 1
+        time.sleep(DELAY)
         self.close_connection = requests[0] % 11 == 0
         if requests[0] % 50 == 0:
             return self.answer(503)

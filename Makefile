@@ -16,8 +16,8 @@ TESTS := gcm envelopes argon2 sorted_runs store open_store folders layers
 # Two of the random numbers that found an error: a removed name came back after a recovery, a full disk with little in it stayed full
 KNOWN_SEEDS := 123212011499 28110936777308999
 SEEDS ?= 50
-.PHONY: rescue test test-seeds test-format test-image test-rescue test-file test-s3 $(TESTS:%=test-%)
-test: $(TESTS:%=test-%) test-format test-image test-rescue test-file test-s3 $(KNOWN_SEEDS:%=test-seed-%)
+.PHONY: rescue test test-seeds test-format test-image test-rescue test-file test-s3 test-layered test-layered-disk $(TESTS:%=test-%)
+test: $(TESTS:%=test-%) test-format test-image test-rescue test-file test-s3 test-layered test-layered-disk $(KNOWN_SEEDS:%=test-seed-%)
 
 $(FORTOS)/Makefile:
 	@mkdir -p $(@D)
@@ -94,6 +94,26 @@ test-file:                             # the store in a file of Linux, as other 
 test-s3: test-file                     # after it, since both use the build folder of fpm
 	rm -f build/s3-port; python3 test/s3/server.py > build/s3-port & server=$$!; trap 'kill $$server' EXIT; \
 	until [ -s build/s3-port ]; do sleep 0.1; done; fpm test s3 --profile release -- $$(cat build/s3-port)
+
+test-layered: test-s3                  # the store in a bucket, with a small file above it
+	bash test/layered/bucket.sh
+
+# The layered disk with simulated devices: power cuts, faults, a lost local device. Small regions, so that much happens in little time.
+# Seed 161 found a block that was noted as local before its bytes were safe
+LAYERED_SEEDS ?= $(shell seq 24) 161
+SMALL := s/67108864_int64, block_bytes/4194304_int64, block_bytes/; s/region_blocks = 1024/region_blocks = 64/; \
+	s/long_journal = 16777216_int64/long_journal = 20000_int64/; s/16777216_int64/1048576_int64/g; s/leaving_limit = 256/leaving_limit = 8/
+LAYERED := $(addprefix src/system/,kept_blocks.f90 layer_table.f90 object_list.f90 layered_disk.f90 layer_upload.f90)
+$(B)/layered.f90: src/byte_numbers.f90 test/layered/local_device.f90 test/layered/objects.f90 $(LAYERED) test/layered/simulate.f90
+	@mkdir -p $(B)
+	cat $^ | sed '$(SMALL)' > $@
+$(B)/layered: $(FROM_FORTOS) $(B)/layered.f90 test/host.f90
+	@mkdir -p $@-files
+	gfortran -std=f2018 -Wall -Wextra -Wno-integer-division -Wno-function-elimination -O2 -g -fcheck=all -J $@-files -o $@ $^ $(FORTOS)/tests/host/hashing.f90 \
+		$(FORTOS)/tests/host/bytes.f90
+test-layered-disk: $(LAYERED_SEEDS:%=layered-seed-%)
+layered-seed-%: $(B)/layered
+	@$< $* 4000
 
 # The format by itself, and a store of the library read by an independent program
 test-format:
