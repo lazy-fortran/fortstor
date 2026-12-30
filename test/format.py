@@ -53,8 +53,8 @@ def fill(content, unit):
 def keys(domain_key, salt):
     """HKDF of RFC 5869: 32 bytes of key and 32 bytes of key check."""
     secret = hmac.new(salt, domain_key or bytes(32), "sha256").digest()
-    first = hmac.new(secret, b"fortstor 1\x01", "sha256").digest()
-    return first, hmac.new(secret, first + b"fortstor 1\x02", "sha256").digest()
+    first = hmac.new(secret, b"fortstor 2\x01", "sha256").digest()
+    return first, hmac.new(secret, first + b"fortstor 2\x02", "sha256").digest()
 
 
 def cipher(key):
@@ -65,7 +65,7 @@ def cipher(key):
 def seal(kind, content, domain_key, salt):
     suite = 2 if domain_key else 1
     key, check = keys(domain_key, salt)
-    header = b"fstor 1\n" + numbers(kind, suite, len(content)) + salt + check + bytes(32)
+    header = b"fstor 2\n" + numbers(kind, suite, len(content)) + salt + check + bytes(32)
     stored, position, block = [header], 0, 0
     while position < len(content) or block == 0:
         part = content[position:position + (OTHER if block else FIRST)]
@@ -86,7 +86,7 @@ class Envelope:
         self.file, self.start = file, start
         file.seek(start)
         self.header = file.read(HEADER)
-        if len(self.header) < HEADER or self.header[:8] != b"fstor 1\n" or self.header[96:] != bytes(32):
+        if len(self.header) < HEADER or self.header[:8] != b"fstor 2\n" or self.header[96:] != bytes(32):
             raise Damaged("no envelope")
         self.suite, self.size = number(self.header, 16), number(self.header, 24)
         self.key, self.check = keys(domain_key, self.header[32:64])
@@ -469,7 +469,7 @@ class Store:
         self.folder, self.key, self.found = folder, domain_key, {}
         self.home = f"{folder}/domains/{domain}"
         with open(f"{folder}/format", "rb") as file:
-            assert file.read() == b"fortstor 1\n"
+            assert file.read() == b"fortstor 2\n"
         starts = []
         for place in 0, 1:
             try:
@@ -592,7 +592,7 @@ class Writer:
         self.home = f"{folder}/domains/{domain}"
         for name in "packs", "new", f"domains/{domain}/log", f"domains/{domain}/index":
             os.makedirs(f"{folder}/{name}", exist_ok=True)
-        for name, content in ("format", b"fortstor 1\n"), ("lock", b""):
+        for name, content in ("format", b"fortstor 2\n"), ("lock", b""):
             with open(f"{folder}/{name}", "wb") as file:
                 file.write(content)
         self.records, self.packs, self.entries, self.names, self.starts, self.nodes = {}, [], {}, {}, 0, set()

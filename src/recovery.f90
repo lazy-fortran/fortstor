@@ -4,7 +4,7 @@ module recovery
   use, intrinsic :: iso_fortran_env, only: int64
   use store_disk, only: read_disk
   use byte_numbers, only: number_at, copy_part, clear_part
-  use envelopes, only: envelope, stored_size, unit, kind_pack, kind_change, kind_start
+  use envelopes, only: envelope, version_digit, stored_size, unit, kind_pack, kind_change, kind_start
   use regions, only: region_size, region_count, take_all_regions, clear_marks, mark_region
   use blocks, only: set_domain_key, read_header, read_envelope
   use writing, only: hash_envelope, change_number
@@ -85,7 +85,7 @@ contains
       end if
       i = int(at - first)
       kind = 0
-      if (part(i + 1) == 'f' .and. part(i + 7) == '1') kind = int(iand(number_at(part, i + 9), 7_int64))
+      if (part(i + 1) == 'f' .and. part(i + 7) == version_digit) kind = int(iand(number_at(part, i + 9), 7_int64))
       length = 0
       if (kind == kind_pack) call take_found_pack(at, length)
       if (kind == kind_change) call take_found_change(at, length)

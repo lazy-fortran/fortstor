@@ -18,11 +18,11 @@ program test_envelopes
   do i = 1, size(content)
     content(i) = achar(content_at(i - 1))
   end do
-  call compare_all('a2794a5f330fc905d89c28adc06fdf33c2a67e118f82b75437eb11ced5fcef48')
+  call compare_all('5e88309a54c809ede560f888c2464d80739398df6a3557cbd8f9287c6bdcce3d')
   do i = 1, 32
     key(i) = achar(0)
   end do
-  call compare_all('9869ac2b755d5e38f42f968a6a327bf71133fc80bbd326459f33bfca5452051f')
+  call compare_all('931e27d3f63117378ac477f503840d69e5f03de27c5cec4d1d4f9ab4da64b591')
   call note('envelopes are right')
 
 contains

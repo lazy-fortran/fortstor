@@ -10,7 +10,8 @@ count() { "$stress" "$store" 1 check 2000 "$1" > "$folder/out" 2>&1 || fail "che
           sed -n 's/.*count: *\([0-9]*\) .*/\1/p' "$folder/out"; }
 
 "$stress" "$store" 1 write 1000000 300 100 > /dev/null 2>&1 &
-sleep 0.5
+made() { for i in $(seq 200); do [ "$(stat -c %s "$store" 2> /dev/null || echo 0)" -gt 134217728 ] && break; sleep 0.05; done; }
+made                                    # both start records and the first change
 "$stress" "$store" 1 check 1 300 > "$folder/second" 2>&1 && fail "two programs have the store"
 grep -q 'another program' "$folder/second" || fail "$(cat "$folder/second")"
 kill -9 $!

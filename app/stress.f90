@@ -9,12 +9,14 @@ program stress
   use byte_numbers, only: number_at, put_number, get_hash, are_equal
   use key_pages, only: without_key
   use names, only: find_name, set_name, name_at, names_value, names_layers
-  use maps, only: hashed, rest_limit
+  use maps, only: hashed
+  use nodes, only: rest_limit
   use layers, only: layered_map, new_layers, open_layers, change_layers, save_layers, find_in_layers
   use values, only: put_value, read_value, has_value, value_size, values_index
   use sorted_runs, only: entry_count
   use packs, only: pack_count
-  use store, only: make_store, open_store, commit, sum_up
+  use envelopes, only: format_version
+  use store, only: make_store, find_version, open_store, commit, sum_up
   implicit none
   character(len=1) :: none(1) = ' ', text(5) = ['c', 'o', 'u', 'n', 't'], hash(32), number(8)
   character(len=1) :: pages(5) = ['p', 'a', 'g', 'e', 's'], map_hash(32), place(40), rest(rest_limit)
@@ -23,7 +25,7 @@ program stress
   character(len=1), allocatable :: b(:), c(:)
   character(len=300) :: path, what
   integer(int64) :: count, last, done, i, ticks, rate, begin, opened
-  integer :: gib, length, batch, k
+  integer :: gib, length, batch, k, version
   logical :: is_right, is_done
 
   call get_command_argument(1, path)
@@ -37,6 +39,8 @@ program stress
   call system_clock(begin, rate)
   call open_place(is_done)
   if (.not. is_done) error stop 'the file cannot be opened, or another program has it'
+  call find_version(version)
+  if (version > 0 .and. version /= format_version) error stop 'the store has another version of the format'
   call open_store(without_key, none, 0, is_right, is_done)
   if (.not. is_done .and. what == 'write') then
     call read_first(is_right)

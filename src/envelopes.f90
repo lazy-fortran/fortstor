@@ -10,11 +10,13 @@ module envelopes
   private
   public :: envelope, block_size, header_size, tag_size, unit, largest_content, seal_envelope, open_header, open_block
   public :: in_first, in_others, block_of, first_of_block, size_of_block, stored_size, authenticate
-  public :: kind_pack, kind_index, kind_change, kind_start, kind_key, kind_list, kind_packs
+  public :: format_version, version_digit, kind_pack, kind_index, kind_change, kind_start, kind_key, kind_list, kind_packs
 
   integer, parameter :: block_size = 8192, header_size = 128, tag_size = 16, unit = 4096
   integer, parameter :: in_others = block_size - tag_size, in_first = in_others - header_size     ! content of a block
   integer, parameter :: largest_content = 67108864/block_size*in_others - header_size              ! fills a region
+  integer, parameter :: format_version = 2
+  character(len=1), parameter :: version_digit = '2'                                               ! also in mark and info below
   integer, parameter :: kind_pack = 1, kind_index = 2, kind_change = 3, kind_start = 4, kind_key = 5
   integer, parameter :: kind_list = 6, kind_packs = 7
 
@@ -53,7 +55,7 @@ contains
     type(envelope), intent(inout) :: e
     character(len=1), intent(in) :: domain_key(:)
     character(len=1), intent(inout) :: check(:)
-    character(len=10), parameter :: info = 'fortstor 1'
+    character(len=10), parameter :: info = 'fortstor 2'
     character(len=1) :: secret(32), key(32), message(43)
     integer :: i
     e%suite = 1
@@ -138,7 +140,7 @@ contains
     character(len=1), intent(in) :: domain_key(:), salt(:), content(:)
     integer, intent(in) :: kind, length
     character(len=1), intent(inout) :: stored(:)
-    character(len=8), parameter :: mark = 'fstor 1 '
+    character(len=8), parameter :: mark = 'fstor 2 '
     character(len=1) :: nonce(12), check(32)
     integer :: i, b, first, now, at
     at = 0
@@ -191,7 +193,7 @@ contains
       e%header(i) = bytes(i)
     end do
     length = number_at(bytes, 25)
-    is_valid = bytes(1) == 'f' .and. bytes(7) == '1' .and. number_at(bytes, 9) == kind .and. length >= 0 &
+    is_valid = bytes(1) == 'f' .and. bytes(7) == version_digit .and. number_at(bytes, 9) == kind .and. length >= 0 &
        .and. length <= largest_content
     if (.not. is_valid) return
     e%size = int(length)

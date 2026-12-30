@@ -7,7 +7,8 @@ program rescue
   use store_disk, only: open_disk
   use key_pages, only: by_password, by_recovery
   use names, only: name_count, name_at, names_folder
-  use store, only: open_store
+  use envelopes, only: format_version
+  use store, only: open_store, find_version
   use recovery, only: recover_store
   use values, only: has_value, value_size, read_value
   use maps, only: map_reader, open_map, next_in_map
@@ -94,11 +95,15 @@ contains
   subroutine open_disk_and_store()
     character(len=1000) :: line
     character(len=1) :: secret(1000)
-    integer :: i, length, status, kind
+    integer :: i, length, status, kind, version
     logical :: is_there, is_right, is_done
     if (command_argument_count() < 1) call give_up('rescue DISK [FOLDER [STATE]]')
     call open_disk(argument(1), is_there)
     if (.not. is_there) call give_up('there is no store on '//argument(1)//', or it cannot be read')
+    call find_version(version)
+    if (version > 0 .and. version /= format_version) &
+      call give_up('the store has version '//achar(48 + version)//' of the format, '// &
+                   'this program reads only '//achar(48 + format_version))
     write (error_unit, '(a)') 'Password or recovery key:'
     call execute_command_line('stty -echo 2>/dev/null', exitstat=status)
     read (*, '(a)', iostat=status) line
