@@ -14,6 +14,7 @@ State: the library works on a bare disk and in one file on Linux. A store is enc
 | `folders.f90`, `states.f90` | folders of files as maps, entries found and changed by their path, the history of each hour and day |
 | `cleaning.f90`, `marks.f90` | gives back the place of what nothing leads to any more |
 | `maps.f90`, `values.f90` | sorted maps and values, each found by its hash |
+| `layers.f90` | large maps with many changes at random keys |
 | `sorted_runs.f90`, `merges.f90`, `index_files.f90` | the index on the disk, from a hash to its place |
 | `packs.f90`, `regions.f90` | where packs stand on the disk |
 | `frames.f90` | records that are compressed together. The program supplies the module `compression`: `src/linux` has Zstandard, `fortos` none |

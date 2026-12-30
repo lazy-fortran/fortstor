@@ -11,8 +11,9 @@ module cleaning
   use values, only: value_place, find_value, read_record, kind_pieces, move_value, enter_place, write_pack, open_pack_table, &
                     read_pack_entry, pack_entry, values_index
   use marks, only: start_marks, end_marks, mark, mark_of, is_alive, is_read
-  use maps, only: open_map, next_in_map, hashed, key_limit, rest_limit
-  use names, only: name_count, name_at, names_value, names_map, names_folder
+  use maps, only: map_reader, open_map, next_in_map, hashed
+  use layers, only: read_layer_list, layer_limit, list_line
+  use names, only: name_count, name_at, names_value, names_map, names_folder, names_layers
   use store, only: sum_up, renew
   use recovery, only: go_on_after_recovery
   implicit none
@@ -27,6 +28,7 @@ module cleaning
   integer :: folders
   integer(int64), allocatable :: alive(:)            ! bytes in each region
   logical, allocatable :: is_filled(:), is_going(:)
+  type(map_reader) :: reader
 
 contains
 
@@ -103,6 +105,7 @@ contains
       if (kind == names_value) call mark_value(hash, is_done)
       if (kind == names_map) call mark_map(hash, .false., is_done)
       if (kind == names_folder) call add_folder(hash, is_done)
+      if (kind == names_layers) call mark_layers(hash, is_done)
       do while (is_done .and. folders > 0)
         call copy_part(folder, 32*folders - 31, hash, 1, 32)
         folders = folders - 1
@@ -146,26 +149,40 @@ contains
     call copy_part(hash, 1, folder, 32*folders - 31, 32)
   end subroutine add_folder
 
+  subroutine mark_layers(hash, is_done)
+    character(len=1), intent(in) :: hash(:)
+    logical, intent(out) :: is_done
+    character(len=1) :: list(layer_limit*list_line)
+    integer :: i, count
+    call mark_value(hash, is_done)
+    if (is_done) call read_layer_list(hash, list, count, is_done)
+    if (.not. is_done) return
+    do i = 1, count
+      if (is_done) call mark_map(list(list_line*(i - 1) + 1:list_line*(i - 1) + 32), .false., is_done)
+    end do
+  end subroutine mark_layers
+
   subroutine mark_map(root, is_folder, is_done)      ! reading a map marks its nodes, see maps.f90
     character(len=1), intent(in) :: root(:)
     logical, intent(in) :: is_folder
     logical, intent(out) :: is_done
-    character(len=1) :: key(key_limit), rest(rest_limit)
-    integer :: length, kind, rest_length, at
+    character(len=1) :: hash(32)
+    integer :: at
     integer(int64) :: mode
-    call open_map(root, is_done)
+    call open_map(reader, root, is_done)
     do while (is_done)
-      call next_in_map(key, length, kind, rest, rest_length, is_done)
-      if (.not. is_done .or. kind == -1) return
-      if (kind /= hashed) cycle
+      call next_in_map(reader, is_done)
+      if (.not. is_done .or. reader%kind == -1) return
+      if (reader%kind /= hashed) cycle
       at = 1
       mode = 0
       if (is_folder) at = 25                         ! behind mode, time and size
-      if (is_folder) mode = number_at(rest, 1)
+      if (is_folder) mode = number_at(reader%rest, 1)
+      call copy_part(reader%rest, at, hash, 1, 32)
       if (iand(mode, int(format_bits, int64)) == folder_bits) then
-        call add_folder(rest(at:at + 31), is_done)
+        call add_folder(hash, is_done)
       else
-        call mark_value(rest(at:at + 31), is_done)
+        call mark_value(hash, is_done)
       end if
     end do
   end subroutine mark_map

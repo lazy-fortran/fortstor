@@ -1,17 +1,23 @@
-! Writes made-up contents into an open store, or checks them: fortstor-stress FILE GIB write|check COUNT [LENGTH [CHANGE]]
+! Writes made-up contents into an open store, each under an address of 80 letters in a layered map, or checks them:
+! fortstor-stress FILE GIB write|check COUNT [LENGTH [CHANGE]]
 ! May be killed at any moment. Afterwards everything up to the number that the name count leads to has to be there.
 program stress
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use store_disk, only: open_disk
   use byte_numbers, only: number_at, put_number, get_hash, are_equal
   use key_pages, only: without_key
-  use names, only: find_name, set_name, name_at, names_value
+  use names, only: find_name, set_name, name_at, names_value, names_layers
+  use maps, only: hashed, rest_limit
+  use layers, only: layered_map, new_layers, open_layers, change_layers, save_layers, find_in_layers
   use values, only: put_value, read_value, has_value, value_size, values_index
   use sorted_runs, only: entry_count
   use packs, only: pack_count
   use store, only: make_store, open_store, commit, sum_up
   implicit none
   character(len=1) :: none(1) = ' ', text(5) = ['c', 'o', 'u', 'n', 't'], hash(32), number(8)
+  character(len=1) :: pages(5) = ['p', 'a', 'g', 'e', 's'], map_hash(32), place(40), rest(rest_limit)
+  type(layered_map), save :: addresses
+  integer, parameter :: address_length = 80
   character(len=1), allocatable :: b(:), c(:)
   character(len=300) :: path, what
   integer(int64) :: count, last, done, i, ticks, rate, begin, opened
@@ -24,6 +30,7 @@ program stress
   count = argument(4, 0_int64)
   length = int(argument(5, 200_int64))
   batch = int(argument(6, 1000_int64))
+  if (length < 2*address_length) error stop 'contents have to be longer than their address'
   allocate (b(2*length + 16), c(2*length + 16))
   call system_clock(begin, rate)
   call open_disk(trim(path), gib*1073741824_int64, is_done)
@@ -37,8 +44,9 @@ program stress
   if (.not. is_done) error stop 'the store does not open'
   call system_clock(opened)
   last = present_count()
-  print '(a, f8.3, a, i0, a, i0, a, i0)', 'opened in s: ', real(opened - begin, real64)/rate, '  count: ', last, &
-    '  index entries: ', entry_count(values_index), '  packs: ', pack_count
+  call open_addresses()
+  print '(a, f8.3, a, i0, a, i0, a, i0, a, i0)', 'opened in s: ', real(opened - begin, real64)/rate, '  count: ', last, &
+    '  index entries: ', entry_count(values_index), '  packs: ', pack_count, '  layers: ', addresses%count
   if (what == 'write') call write_more()
   if (what == 'check') call check_some()
 
@@ -81,6 +89,18 @@ contains
     if (.not. is_done) error stop 'the value of a name is gone'
     r = number_at(number, 1)
   end function present_count
+
+  subroutine open_addresses()
+    integer :: n, kind, found_length
+    integer(int64) :: time
+    character(len=1) :: found(100)
+    n = find_name(pages)
+    call new_layers(addresses)
+    if (n == 0) return
+    call name_at(n, found, found_length, kind, map_hash, time)
+    call open_layers(addresses, map_hash, is_done)
+    if (.not. is_done) error stop 'the addresses are gone'
+  end subroutine open_addresses
 
   subroutine make_content(i, n)        ! into b, from half the length to one and a half
     integer(int64), intent(in) :: i
@@ -126,11 +146,17 @@ contains
     do i = last + 1, last + count
       call make_content(i, n)
       call put_value(b(1:n), hash)
+      place(1:32) = hash
+      call put_number(place, 33, int(n, int64))
+      call change_layers(addresses, b(1:address_length), hashed, place, is_done)
+      if (.not. is_done) error stop 'too many addresses in one change'
       if (mod(i, int(batch, int64)) /= 0 .and. i < last + count) cycle
       call put_number(number, 1, i)
       call put_value(number, hash)
       call set_name(text, names_value, hash)
-      call commit(i, is_done)
+      call save_layers(addresses, map_hash, is_done)
+      call set_name(pages, names_layers, map_hash)
+      if (is_done) call commit(i, is_done)
       if (.not. is_done) error stop 'a change fails'
       call system_clock(ticks)
       worst = max(worst, ticks - before)
@@ -145,7 +171,7 @@ contains
   end subroutine write_more
 
   subroutine check_some()              ! count of them at random, and the last ones
-    integer :: n
+    integer :: n, kind, rest_length
     integer(int64) :: x
     logical :: is_there
     x = begin
@@ -161,6 +187,9 @@ contains
       call read_value(hash, 0_int64, c(1:n), is_done)
       if (.not. is_done) error stop 'a content cannot be read'
       if (.not. are_equal(b(1:n), c(1:n))) error stop 'a content has other bytes'
+      call find_in_layers(addresses, b(1:address_length), kind, rest, rest_length, is_done)
+      if (.not. is_done .or. kind /= hashed .or. rest_length /= 40) error stop 'an address is missing'
+      if (.not. are_equal(rest(1:32), hash) .or. number_at(rest, 33) /= n) error stop 'an address leads to another content'
       hash(1) = achar(ieor(ichar(hash(1)), 1))
       is_there = has_value(hash)
       if (is_there) error stop 'a content is there that nobody wrote'

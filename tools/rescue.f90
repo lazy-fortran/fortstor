@@ -10,7 +10,7 @@ program rescue
   use store, only: open_store
   use recovery, only: recover_store
   use values, only: has_value, value_size, read_value
-  use maps, only: open_map, next_in_map, key_limit, rest_limit
+  use maps, only: map_reader, open_map, next_in_map
   use folders, only: entry, read_entry, is_folder, is_file, is_link, format_bits
   implicit none
   interface
@@ -156,18 +156,17 @@ contains
   subroutine copy_folder(path, hash)
     character(len=*), intent(in) :: path
     character(len=1), intent(in) :: hash(32)
-    character(len=1) :: key(key_limit), rest(rest_limit)
     character(len=:), allocatable :: name
     type(entry) :: e
-    integer :: length, kind, rest_length
+    type(map_reader) :: r
     logical :: is_done
-    call open_map(hash, is_done)
+    call open_map(r, hash, is_done)
     do while (is_done)
-      call next_in_map(key, length, kind, rest, rest_length, is_done)
-      if (.not. is_done .or. kind == -1) exit
-      call read_entry(kind, rest, rest_length, e)
+      call next_in_map(r, is_done)
+      if (.not. is_done .or. r%kind == -1) exit
+      call read_entry(r%kind, r%rest, r%rest_length, e)
       if (.not. e%is_there) cycle
-      name = joined(key(1:length))
+      name = joined(r%key(1:r%key_length))
       if (name == '.' .or. name == '..' .or. index(name, '/') > 0) cycle
       select case (iand(e%mode, format_bits))
       case (is_folder)

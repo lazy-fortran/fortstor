@@ -2,8 +2,9 @@
 ! folder, its parts are separated by /. A change makes new maps for the changed folder and those above it, all others stay.
 module folders
   use, intrinsic :: iso_fortran_env, only: int64
-  use byte_numbers, only: number_at, put_number, copy_part
-  use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, removed, inline, hashed, key_limit, rest_limit
+  use byte_numbers, only: number_at, put_number, copy_part, order_of
+  use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, open_map_at, next_in_map, removed, inline, &
+                  hashed, rest_limit
   implicit none
   private
   public :: entry, small_limit, is_folder, is_file, is_link, format_bits
@@ -11,7 +12,7 @@ module folders
 
   integer, parameter :: is_folder = 16384, is_file = 32768, is_link = 40960, format_bits = 61440      ! as in inode(7)
   integer, parameter :: small_limit = 72             ! so many bytes of content stand in the entry itself
-  integer, parameter :: level_limit = 100
+  integer, parameter :: level_limit = 100, name_limit = 255
 
   type :: entry
     logical :: is_there
@@ -24,6 +25,8 @@ module folders
   end type entry
 
   type(entry) :: level(level_limit)    ! the folders on the way to an entry. The first one is the main folder
+  type(map_reader) :: reader
+  type(map_writer) :: writer
 
 contains
 
@@ -45,7 +48,8 @@ contains
     if (e%length < 0) e%is_there = .false.
   end subroutine read_entry
 
-  subroutine add_entry(name, e)        ! to the map that is being made
+  subroutine add_entry(w, name, e)     ! to the map that is being made
+    type(map_writer), intent(inout) :: w
     character(len=1), intent(in) :: name(:)
     type(entry), intent(in) :: e
     character(len=1) :: rest(rest_limit)
@@ -55,13 +59,13 @@ contains
     call put_number(rest, 17, e%length)
     if (.not. e%is_small) then
       call copy_part(e%hash, 1, rest, 25, 32)
-      call add_to_map(name, hashed, rest(1:56))
+      call add_to_map(w, name, hashed, rest(1:56))
       return
     end if
     count = 0
     if (iand(e%mode, format_bits) == is_file .or. iand(e%mode, format_bits) == is_link) count = int(e%length)
     call copy_part(e%small, 1, rest, 25, count)
-    call add_to_map(name, inline, rest(1:24 + count))
+    call add_to_map(w, name, inline, rest(1:24 + count))
   end subroutine add_entry
 
   function is_valid_path(path) result(r)             ! no empty part, no . and no ..
@@ -72,7 +76,7 @@ contains
     at = 1
     do while (at <= size(path))
       last = end_of_part(path, at)
-      r = last >= at .and. last - at < key_limit .and. last /= size(path) - 1
+      r = last >= at .and. last - at < name_limit .and. last /= size(path) - 1
       if (r .and. path(at) == '.') r = last > at + 1 .or. last == at + 1 .and. path(last) /= '.'
       if (.not. r) return
       at = last + 2
@@ -90,39 +94,17 @@ contains
     end do
   end function end_of_part
 
-  function order_of(a, a_length, b) result(r)        ! of names by their bytes. -1: a comes first, 0: they are equal
-    character(len=1), intent(in) :: a(:), b(:)
-    integer, intent(in) :: a_length
-    integer :: r, i
-    do i = 1, min(a_length, size(b))
-      if (a(i) == b(i)) cycle
-      r = 1
-      if (ichar(a(i)) < ichar(b(i))) r = -1
-      return
-    end do
-    r = 0
-    if (a_length < size(b)) r = -1
-    if (a_length > size(b)) r = 1
-  end function order_of
-
   subroutine find_in_folder(folder, name, e, is_done)
     character(len=1), intent(in) :: folder(:), name(:)           ! hash of the folder
     type(entry), intent(inout) :: e
     logical, intent(out) :: is_done    ! it could be read
-    character(len=1) :: key(key_limit), rest(rest_limit)
-    integer :: length, kind, rest_length, order
     e%is_there = .false.
-    call open_map(folder, is_done)
-    do while (is_done)
-      call next_in_map(key, length, kind, rest, rest_length, is_done)
-      if (.not. is_done .or. kind == -1) return
-      order = order_of(key, length, name)
-      if (order > 0) return
-      if (order < 0 .or. kind == removed) cycle
-      call read_entry(kind, rest, rest_length, e)
-      is_done = e%is_there
-      return
-    end do
+    call open_map_at(reader, folder, name, is_done)
+    if (is_done) call next_in_map(reader, is_done)
+    if (.not. is_done .or. reader%kind == -1 .or. reader%kind == removed) return
+    if (order_of(reader%key(1:reader%key_length), name) /= 0) return
+    call read_entry(reader%kind, reader%rest, reader%rest_length, e)
+    is_done = e%is_there
   end subroutine find_in_folder
 
   ! The entry at a path. The empty path is the main folder. Nothing is there if a part before the last one is no folder
@@ -205,25 +187,25 @@ contains
     type(entry), intent(in) :: new
     character(len=1), intent(inout) :: hash(:)
     logical, intent(out) :: is_done
-    character(len=1) :: key(key_limit), rest(rest_limit)
-    integer :: length, kind, rest_length, order
+    integer :: order
     logical :: is_waiting
     is_waiting = new%is_there
-    call open_map(folder, is_done)
+    call open_map(reader, folder, is_done)
     if (.not. is_done) return
-    call start_map()
+    call start_map(writer)
     do
-      call next_in_map(key, length, kind, rest, rest_length, is_done)
+      call next_in_map(reader, is_done)
       if (.not. is_done) return
-      if (kind == -1) exit
-      order = order_of(key, length, name)
+      if (reader%kind == -1) exit
+      order = order_of(reader%key(1:reader%key_length), name)
       if (order >= 0 .and. is_waiting) then
-        call add_entry(name, new)
+        call add_entry(writer, name, new)
         is_waiting = .false.
       end if
-      if (order /= 0 .and. kind /= removed) call add_to_map(key(1:length), kind, rest(1:rest_length))
+      if (order == 0 .or. reader%kind == removed) cycle
+      call add_to_map(writer, reader%key(1:reader%key_length), reader%kind, reader%rest(1:reader%rest_length))
     end do
-    if (is_waiting) call add_entry(name, new)
-    call end_map(hash, is_done)
+    if (is_waiting) call add_entry(writer, name, new)
+    call end_map(writer, hash, is_done)
   end subroutine exchange
 end module folders

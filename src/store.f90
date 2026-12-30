@@ -19,7 +19,7 @@ module store
                     waiting_count, logged_waiting, content, largest_pack, values_index, is_large, may_write, logged_limit, &
                     new_packs, new_pack
   use marks, only: marks_index, is_marking, end_marks
-  use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, inline, key_limit, rest_limit, entry_size, put_map_entry
+  use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, next_in_map, inline, entry_size, put_map_entry
   use names, only: name, name_count, name_length, enter_name, forget_removed
   use key_pages, only: write_keys, clear_keys, open_keys, by_password, without_key
   implicit none
@@ -45,6 +45,9 @@ module store
   integer(int64), allocatable :: named(:)
   character(len=1), allocatable :: list(:)           ! of the index files and the pages with packs
   character(len=1) :: page(unit)
+
+  type(map_writer) :: names_writer
+  type(map_reader) :: names_reader
 
 contains
 
@@ -261,15 +264,15 @@ contains
     logical, intent(out) :: is_done
     character(len=1) :: rest(56)
     integer :: i
-    call start_map()
+    call start_map(names_writer)
     do i = 1, name_count
       call put_number(rest, 1, int(name(i)%kind, int64))
       call copy_part(name(i)%hash, 1, rest, 9, 32)
       call put_number(rest, 41, name(i)%count)
       call put_number(rest, 49, name(i)%time)
-      call add_to_map(name(i)%text(1:name(i)%length), inline, rest)
+      call add_to_map(names_writer, name(i)%text(1:name(i)%length), inline, rest)
     end do
-    call end_map(root, is_done)
+    call end_map(names_writer, root, is_done)
   end subroutine write_names
 
   subroutine make_list(length)         ! two parts, each behind the number of its bytes: index files, pages with packs
@@ -491,14 +494,13 @@ contains
   subroutine read_names(root, is_done)
     character(len=1), intent(in) :: root(:)
     logical, intent(out) :: is_done
-    character(len=1) :: key(key_limit), rest(rest_limit)
-    integer :: length, kind, rest_length
-    call open_map(root, is_done)
+    call open_map(names_reader, root, is_done)
     do while (is_done)
-      call next_in_map(key, length, kind, rest, rest_length, is_done)
-      if (.not. is_done .or. kind == -1) return
-      is_done = kind == inline .and. rest_length == 56
-      if (is_done) call enter_name(key(1:length), int(number_at(rest, 1)), rest(9:40), number_at(rest, 41), number_at(rest, 49), &
+      call next_in_map(names_reader, is_done)
+      if (.not. is_done .or. names_reader%kind == -1) return
+      is_done = names_reader%kind == inline .and. names_reader%rest_length == 56 .and. names_reader%key_length <= name_length
+      if (is_done) call enter_name(names_reader%key(1:names_reader%key_length), int(number_at(names_reader%rest, 1)), &
+                                   names_reader%rest(9:40), number_at(names_reader%rest, 41), number_at(names_reader%rest, 49), &
                                    .false.)
     end do
   end subroutine read_names

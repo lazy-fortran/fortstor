@@ -11,11 +11,12 @@ module marks
   use values, only: value_place, find_value, values_index
   implicit none
   private
-  public :: start_marks, end_marks, mark, mark_of, mark_node, is_marking, marks_index, is_alive, is_read
+  public :: start_marks, end_marks, mark, mark_of, mark_node, mark_rounds, is_marking, marks_index, is_alive, is_read
 
   integer, parameter :: is_alive = 1, is_read = 2    ! is_read: a folder or a list of pieces, and what it leads to is known
   type(index_table) :: marks_index
   logical :: is_marking = .false.
+  integer :: mark_rounds = 0           ! changes when values may go
 
 contains
 
@@ -31,6 +32,7 @@ contains
       p(i)%alive = 0
     end do
     is_marking = .true.
+    mark_rounds = mark_rounds + 1
   end subroutine start_marks
 
   subroutine end_marks()

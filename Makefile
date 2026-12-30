@@ -12,7 +12,7 @@ FORTOS := build/fortos-$(FORTOS_COMMIT)
 CHAIN := $(FORTOS)/build/x86_64
 B := build/test
 .DELETE_ON_ERROR:
-TESTS := gcm envelopes argon2 sorted_runs store open_store folders
+TESTS := gcm envelopes argon2 sorted_runs store open_store folders layers
 # Two of the random numbers that found an error: a removed name came back after a recovery, a full disk with little in it stayed full
 KNOWN_SEEDS := 123212011499 28110936777308999
 SEEDS ?= 50
@@ -39,9 +39,10 @@ $(B)/argon2.f90: $(FROM_FORTOS) src/byte_numbers.f90 src/processor_ffi.f90 src/a
 $(B)/envelopes.f90: $(FROM_FORTOS) $(ENVELOPES) test/checks.f90 test/envelopes.f90
 $(B)/sorted_runs.f90: $(FROM_FORTOS) src/byte_numbers.f90 test/index_files_in_memory.f90 src/sorted_runs.f90 src/merges.f90 test/checks.f90 test/sorted_runs.f90
 LIBRARY := $(addprefix src/,regions.f90 blocks.f90 writing.f90 packs.f90 frames.f90 index_files.f90 sorted_runs.f90 merges.f90 values.f90 marks.f90 maps.f90 \
-	argon2.f90 key_pages.f90 names.f90 store.f90 recovery.f90 cleaning.f90 folders.f90 states.f90)
+	argon2.f90 key_pages.f90 names.f90 store.f90 layers.f90 recovery.f90 cleaning.f90 folders.f90 states.f90)
 $(B)/store.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/store.f90
 $(B)/folders.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/folders.f90
+$(B)/layers.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 test/compression.f90 $(LIBRARY) test/checks.f90 test/layers.f90
 $(B)/image.f90: $(FROM_FORTOS) $(ENVELOPES) test/disk_in_memory.f90 fortos/no_compression.f90 $(LIBRARY) test/checks.f90 test/image.f90
 # The same store without encryption
 $(B)/open_store.f90: $(B)/store.f90
