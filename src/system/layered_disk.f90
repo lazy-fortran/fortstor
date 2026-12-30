@@ -3,7 +3,7 @@
 ! Objects never change. A list of them, replaced as a whole, tells a state that the disk had at one moment.
 module layered_disk
   use, intrinsic :: iso_fortran_env, only: int64
-  use kept_blocks, only: open_kept, enter_block, use_block, leave_block, next_to_go
+  use kept_blocks, only: open_kept, enter_block, use_block, leave_block, next_to_go, held_here
   use layer_table, only: region_state, part_bytes, block_bytes, region_blocks, piece_limit, region, is_remote, &
                          writer, next_object, seen_writer, open_table, load_table, save_table, note, sync_notes, shorten_journal, &
                          cut_region, add_piece, note_cut, note_bound, note_piece, note_remote, note_local, note_upload
@@ -53,7 +53,7 @@ contains
     limit = local_bytes/block_bytes
     blocks_held = 0
     call open_table(regions)
-    call open_kept(int(regions, int64)*region_blocks)
+    call open_kept(int(regions, int64)*region_blocks, limit/4)
     if (allocated(is_held)) deallocate (is_held, is_waiting, sent)
     if (allocated(dropped)) deallocate (dropped, fetched)
     allocate (is_held(int(regions, int64)*region_blocks), is_waiting(regions), source=.false.)
@@ -67,8 +67,7 @@ contains
       is_done = is_device_empty()
       if (is_done) call begin_new(is_done)
     end if
-    if (is_done) call count_held(is_done)
-    if (is_done) call take_room(0_int64, is_there)
+    if (is_done) call count_held(is_done)            ! nothing goes before the store has told what stays
   end subroutine open_layered
 
   subroutine begin_new(is_done)        ! from the list of objects, or a new disk
@@ -170,7 +169,7 @@ contains
 
   function layered_room() result(r)    ! bytes that can be written before an upload has to come
     integer(int64) :: r
-    r = max(0_int64, limit*block_bytes - bytes_to_upload())
+    r = max(0_int64, (limit - held_here)*block_bytes - bytes_to_upload())
   end function layered_room
 
   function bytes_to_upload() result(r)

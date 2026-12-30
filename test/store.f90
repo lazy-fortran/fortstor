@@ -1,7 +1,8 @@
 ! Keeps the state that a store should have beside it and compares, also after power cuts at random places.
 program test_store
   use, intrinsic :: iso_fortran_env, only: int64
-  use store_disk, only: open_disk, read_disk, write_disk, flush_disk, cut_power, writes_left, random, damage_log, damaged_kind, wipe
+  use store_disk, only: open_disk, read_disk, write_disk, flush_disk, cut_power, writes_left, random, damage_log, hide_log, &
+                        damaged_kind, wipe
   use processor_ffi, only: can_seal
   use byte_numbers, only: put_number, copy_part, are_equal, get_hash
   use writing, only: trouble, write_envelope, change_number
@@ -408,6 +409,10 @@ contains
     do while (change_number < before + 2)            ! removing a name that is not there writes nothing
       call change_names()
     end do
+    call hide_log(.true.)
+    call open_store(usual, password, 9, is_right, is_done)
+    call check(is_right .and. .not. is_done, 'a change that cannot be read is not taken for the end of the log')
+    call hide_log(.false.)
     call damage_log()
     call open_store(usual, password, 9, is_right, is_done)
     call check(is_right .and. .not. is_done, 'a damaged log is noticed')

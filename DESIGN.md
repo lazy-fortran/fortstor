@@ -118,6 +118,9 @@ again. Reading everything once, as a cleaning or a new search index does, theref
 
 - **Nobody waits for others.** The core serves one thread at a time. A read that needs the bucket therefore gives up, tells which parts are missing, and starts again when they were fetched at the same time over several connections, without the lock.
 
+- **Quick starts.** An opening reads the start record, its list, the pages with packs, the log and the tables at the ends of the packs that the log names. These blocks stay on the SSD until the next start record, in at most a quarter of the file.
+  What is missing is fetched over all connections at once. A log names at most about 64 packs, so this does not grow with the store. Only the pages with packs do, by 48 bytes for each pack.
+
 *Not done:* limits of speed, a second reader of the same bucket, and tests with real reads.
 
 ## Large vaults

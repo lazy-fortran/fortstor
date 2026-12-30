@@ -4,11 +4,13 @@ program simulate
   use, intrinsic :: iso_fortran_env, only: int64
   use local_device, only: random, make_device, cut_power, exchange_device, set_seed, blocks_there, most_there, is_dead
   use objects, only: is_down, object_count, make_objects, hook, puts
-  use layer_table, only: region, part_bytes
+  use kept_blocks, only: hold_here, let_all_go
+  use layer_table, only: region, part_bytes, block_bytes, is_remote
   use layered_disk
   use layer_upload, only: upload_all
   implicit none
-  integer, parameter :: regions = 14, sector = 4096, per_region = int(part_bytes)/sector, limit = 200*65536
+  integer, parameter :: regions = 14, sector = 4096, per_region = int(part_bytes)/sector, limit = 200*65536, &
+                        sectors = int(block_bytes)/sector
   integer, parameter :: free = 0, open = 1, full = 2
   type :: model                        ! what has to be there: number of the bytes of each sector, 0: anything
     integer :: id(0:regions*per_region - 1) = 0, use(0:regions - 1) = free, behind(0:regions - 1) = 0
@@ -16,7 +18,7 @@ program simulate
   end type model
   type(model), save :: now, flushed, sending, saved
   logical :: is_first, is_saved = .false., is_done
-  integer :: next_id = 0, step, steps, seed, i, cuts = 0, losses = 0, refused = 0, uploads = 0, cold = 0
+  integer :: next_id = 0, step, steps, seed, i, cuts = 0, losses = 0, refused = 0, uploads = 0, cold = 0, held = -1, stayed = 0
   character(len=20) :: word
   procedure(on_way), pointer :: p
   call get_command_argument(1, word)
@@ -45,10 +47,12 @@ program simulate
     call come_back_if_dead()
   end do
   if (object_count() /= sum(region%pieces)) call fail('objects that nothing needs')
-  call check_all()
+  call hold_one()
+  call check_all()                     ! more than fits, so all that may go goes
+  call hold_one()
   call check_owner()
-  print '(a, i0, a, 7(i0, a))', 'seed ', seed, ': ', cuts, ' cuts, ', losses, ' losses, ', uploads, ' lists, ', refused, &
-    ' refused, ', cold, ' cold, ', puts, ' objects, ', most_there, ' blocks at most'
+  print '(a, i0, a, 8(i0, a))', 'seed ', seed, ': ', cuts, ' cuts, ', losses, ' losses, ', uploads, ' lists, ', refused, &
+    ' refused, ', cold, ' cold, ', puts, ' objects, ', most_there, ' blocks at most, ', stayed, ' held'
 contains
   subroutine alone(send, regions)
     interface
@@ -89,6 +93,8 @@ contains
       call come_back()
     else if (n < 992) then
       call lose()
+    else
+      call hold_one()
     end if
   end subroutine act
 
@@ -191,6 +197,7 @@ contains
     integer :: r
     r = 2 + random(regions - 2)
     if (now%use(r) /= full) return
+    if (held/per_region == r) held = -1
     now%use(r) = free
     now%behind(r) = 0
     now%id(r*per_region:(r + 1)*per_region - 1) = 0
@@ -259,6 +266,20 @@ contains
     if (.not. is_right .and. .not. is_down .and. .not. is_dead) call fail('no answer')
   end subroutine read_some
 
+  subroutine hold_one()                ! block that has to stay on the local device. The one before did, whatever was read since
+    integer(int64) :: before
+    logical :: is_right
+    before = blocks_fetched
+    if (held >= 0) call check(held, sectors, is_right)
+    if (held >= 0 .and. blocks_fetched > before) call fail('a block that was held is gone')
+    if (held >= 0) stayed = stayed + 1
+    call let_all_go()
+    held = (random(regions - 2) + 2)*per_region + random(per_region/sectors)*sectors
+    call hold_here(int(held/sectors, int64))
+    call check(held, sectors, is_right)              ! one use alone would not keep it
+    if (.not. is_right .or. is_remote(held/sectors + 1)) held = -1             ! there was no room for it
+  end subroutine hold_one
+
   subroutine check_all()
     integer :: at
     logical :: is_right
@@ -271,6 +292,7 @@ contains
   subroutine reopen()
     logical :: is_open
     is_dead = .false.
+    held = -1
     call open_layered(regions, int(limit, int64), is_open)
     if (.not. is_open) call fail('does not open')
     if (blocks_there > limit/65536) call fail('more there after the start than allowed')

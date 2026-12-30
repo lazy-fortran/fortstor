@@ -416,7 +416,8 @@ contains
       if (b == 0) bytes = index_first
       bytes = min(bytes, file_size(t%f(n)%entries) - at)
       if (at + bytes > first) then
-        call read_index_block(t%f(n)%address, file_size(t%f(n)%entries), b, t%content(at + 1:at + bytes), is_done)
+        call read_index_block(t%f(n)%address, file_size(t%f(n)%entries), b, file_size(t%f(n)%entries), &
+                              t%content(at + 1:at + bytes), is_done)
         if (.not. is_done) return
         t%reads = t%reads + 1
       end if
@@ -489,7 +490,7 @@ contains
     logical, intent(out) :: is_done
     integer :: at
     at = (place - 1)*index_block
-    call read_index_block(t%f(n)%address, file_size(t%f(n)%entries), b - 1, &
+    call read_index_block(t%f(n)%address, file_size(t%f(n)%entries), b - 1, 0, &
                           t%block(at + 1:at + entries_in(t, n, b)*entry_size), is_done)
     t%reads = t%reads + 1
   end subroutine read_entries

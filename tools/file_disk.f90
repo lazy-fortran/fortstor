@@ -3,7 +3,8 @@ module store_disk
   use, intrinsic :: iso_fortran_env, only: int64
   implicit none
   private
-  public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, free_region, is_region_ready, open_disk
+  public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, free_region, is_region_ready, open_disk, &
+            read_ahead, keep_near, forget_near
 
   integer(int64), parameter :: of_a_stick = 98304_int64*512
   integer(int64) :: base = 0, total = 0
@@ -63,6 +64,19 @@ contains
     read (disk, pos=base + at + 1, iostat=status) bytes
     is_done = status == 0
   end subroutine read_disk
+
+  subroutine read_ahead(at, length)    ! every place is equally near
+    integer(int64), intent(in) :: at(:), length(:)
+    if (size(at) /= size(length)) stop 1
+  end subroutine read_ahead
+
+  subroutine keep_near(at, length)
+    integer(int64), intent(in) :: at, length
+    if (at < 0 .or. length < 1) stop 1
+  end subroutine keep_near
+
+  subroutine forget_near()
+  end subroutine forget_near
 
   subroutine write_disk(at, bytes, is_done)
     integer(int64), intent(in) :: at

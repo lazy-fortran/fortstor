@@ -3,21 +3,21 @@
 ! See FORMAT.md.
 module store
   use, intrinsic :: iso_fortran_env, only: int64
-  use store_disk, only: read_disk, write_disk, flush_disk, random_bytes, disk_bytes
+  use store_disk, only: read_disk, write_disk, flush_disk, random_bytes, disk_bytes, read_ahead, keep_near, forget_near
   use byte_numbers, only: number_at, put_number, copy_part, clear_part, are_equal
   use envelopes, only: envelope, stored_size, unit, largest_content, kind_change, kind_start, kind_list, kind_packs
   use regions, only: region_size, region_count, open_regions, take_all_regions, clear_marks, mark_region, take_region, &
                      free_unused, take_place, continue_behind, next_place, for_packs, for_index, for_nodes
-  use blocks, only: open_blocks, set_domain_key, read_envelope
+  use blocks, only: open_blocks, set_domain_key, read_envelope, keep_part, is_readable
   use writing, only: trouble, trouble_disk, trouble_full, trouble_damage, open_writing, write_envelope, wait_for_disk, &
                      change_number
-  use packs, only: p, pack_count, open_packs, add_pack, pack_sizes, page_limit, page_count, page_address, page_entry, &
-                   goal_of, write_pages, read_page, put_pages
-  use sorted_runs, only: index_places, saved_size, save_index_table, load_index_table, file_size, most_entries
+  use packs, only: p, pack_count, open_packs, add_pack, pack_sizes, page_limit, page_count, page_address, page_bytes, page_entry, &
+                   largest_page, goal_of, write_pages, read_page, put_pages
+  use sorted_runs, only: index_places, saved_size, save_index_table, load_index_table, file_size, head_place, most_entries
   use merges, only: flush_entries, check_new_files, forget_new_files
-  use values, only: open_values, forget_values, put_value, put_node, put_record, kind_pieces, write_pack, add_pack_values, &
-                    waiting, waiting_count, logged_waiting, content, largest_pack, values_index, is_large, may_write, &
-                    logged_limit, new_packs, new_pack
+  use values, only: open_values, forget_values, put_value, put_node, put_record, kind_pieces, write_pack, &
+                    add_pack_values, read_tables_ahead, tables_limit, waiting, waiting_count, logged_waiting, content, &
+                    largest_pack, values_index, is_large, may_write, is_replay, logged_limit, new_packs, new_pack
   use marks, only: marks_index, is_marking, end_marks
   use nodes, only: open_nodes
   use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, next_in_map, inline, entry_size, put_map_entry
@@ -37,6 +37,8 @@ module store
 
   character(len=1) :: last_check(32)   ! key check of the last change
   integer(int64) :: log_at = 0         ! address of the next change
+  integer, parameter :: logged_packs_limit = 64      ! the next opening reads the tables of all packs that the log names
+  integer :: logged_packs = 0
   character(len=1), allocatable :: change(:)
   integer :: change_length, items
 
@@ -44,9 +46,11 @@ module store
   integer :: start_place = 0           ! of the newer start record, 0 or 1
   integer(int64) :: start_log(2) = [0, 0]            ! region of the log for the start record at each place
   integer :: named_limit = 0, named_count(2) = [0, 0]            ! envelopes that each of them needs besides packs
-  integer(int64), allocatable :: named(:)
+  integer(int64), allocatable :: named(:), page_places(:), page_lengths(:)
   character(len=1), allocatable :: list(:)           ! of the index files and the pages with packs
   character(len=1) :: page(unit)
+
+  integer :: late_pack(tables_limit), late = 0  ! packs of the log whose tables are still to be read. Many at a time are quicker
 
   type(map_writer) :: names_writer
   type(map_reader) :: names_reader
@@ -83,6 +87,7 @@ contains
     call write_envelope(for_packs, kind_change, change(1:change_length), log_at, hash, last_check)
     call wait_for_disk()
     if (trouble /= 0) return
+    call keep_near(log_at, int(stored_size(change_length), int64))
     log_at = log_at + stored_size(change_length)
     change_number = change_number + 1
   end subroutine write_change
@@ -119,7 +124,8 @@ contains
     do i = 1, name_count
       name(i)%is_new = .false.
     end do
-    if (is_large .or. mod(log_at, region_size) > log_part .or. values_index%count > logged_limit) then
+    if (is_large .or. mod(log_at, region_size) > log_part .or. values_index%count > logged_limit &
+        .or. logged_packs >= logged_packs_limit) then
       call write_starts(time, .false., is_done)
     end if
   end subroutine commit
@@ -162,6 +168,7 @@ contains
     end do
     call write_change()
     logged_waiting = waiting_count
+    logged_packs = logged_packs + new_packs
     new_packs = 0
   end subroutine log_change
 
@@ -192,6 +199,7 @@ contains
     if (.not. is_done) return
     call free_unused()                 ! now neither of the two records leads there
     new_packs = 0
+    logged_packs = 0
     is_large = .false.
     call forget_new_files(values_index)
   end subroutine write_starts
@@ -262,6 +270,7 @@ contains
     start_place = new - 1
     start_log(new) = log_at
     call note_named(new, list_address)
+    call keep_named(list_address, length)
     call mark_all()
   end subroutine write_start
 
@@ -307,6 +316,23 @@ contains
     call index_places(values_index, named, count)
     named_count(place) = count - (place - 1)*named_limit
   end subroutine note_named
+
+  subroutine keep_named(list_address, length)        ! what the next start reads besides the log. It reads an index file by its head
+    integer(int64), intent(in) :: list_address
+    integer, intent(in) :: length
+    integer :: i, j, n
+    call forget_near()
+    call keep_part(list_address, length, 0)
+    do i = 1, page_count()
+      call keep_near(page_address(i), int(page_bytes(i), int64))
+    end do
+    do i = 1, size(values_index%r)
+      do j = values_index%r(i)%first, values_index%r(i)%first + values_index%r(i)%count - 1
+        n = values_index%f(values_index%list(j))%entries
+        call keep_part(values_index%f(values_index%list(j))%address, file_size(n), head_place(n))
+      end do
+    end do
+  end subroutine keep_named
 
   subroutine move_log(time)
     integer(int64), intent(in) :: time
@@ -357,6 +383,7 @@ contains
     if (allocated(change)) return
     named_limit = 1 + page_limit + values_index%file_limit
     allocate (change(change_room + 65536), named(2*named_limit), list(list_room))
+    allocate (page_places(page_limit), page_lengths(page_limit))
   end subroutine take_memory
 
   ! What was on the disk is lost. kind: by_password or without_key, then everybody can read the store
@@ -454,13 +481,20 @@ contains
     call continue_behind(for_index, number_at(page, 89))
     call continue_behind(for_nodes, number_at(page, 153))
     call read_pages(is_done)
+    call keep_named(number_at(page, 97), int(number_at(page, 105)))
     name_count = 0
     if (is_done) call read_names(root, is_done)
     if (.not. is_done) return
+    call fetch(log_at, region_size - mod(log_at, region_size))
+    late = 0
+    logged_packs = 0
+    is_replay = .true.
     is_there = .true.
     do while (is_there .and. is_done)
       call read_change(is_there, is_done)
     end do
+    if (is_done) call add_late_packs(is_done)
+    is_replay = .false.
     call mark_all()
     if (is_done) call look_for_later()
     is_done = is_done .and. trouble == 0
@@ -481,6 +515,9 @@ contains
     start_log(place) = 0
     call read_envelope((place - 1)*region_size, kind_start, e, page, is_valid)
     if (is_valid) is_valid = e%size == start_size
+    if (is_valid) is_valid = number_at(page, 105) >= 16 .and. number_at(page, 105) <= size(list)
+    if (.not. is_valid) return
+    call fetch(number_at(page, 97), int(stored_size(int(number_at(page, 105))), int64))
     if (is_valid) call read_envelope(number_at(page, 97), kind_list, e, list, is_valid)
     if (is_valid) is_valid = e%size == number_at(page, 105) .and. e%size >= 16
     if (is_valid) is_valid = number_at(list, 1) >= 0 .and. number_at(list, 1) <= e%size - 16
@@ -505,11 +542,24 @@ contains
     start_log(place) = number_at(page, 73)
   end subroutine read_start
 
+  subroutine fetch(at, length)         ! in large parts
+    integer(int64), intent(in) :: at, length
+    integer(int64) :: places(1), lengths(1)
+    places(1) = at
+    lengths(1) = length
+    call read_ahead(places, lengths)
+  end subroutine fetch
+
   subroutine read_pages(is_done)       ! of the packs that list names
     logical, intent(out) :: is_done
-    integer :: at, last
+    integer :: at, last, i
     at = 16 + int(number_at(list, 1))
     last = at + int(number_at(list, at - 7))
+    do i = 1, (last - at)/page_entry
+      page_places(i) = number_at(list, at + (i - 1)*page_entry + 33)
+      page_lengths(i) = min(int(largest_page, int64), region_size - mod(page_places(i), region_size))
+    end do
+    call read_ahead(page_places(1:(last - at)/page_entry), page_lengths(1:(last - at)/page_entry))
     is_done = .true.
     do while (is_done .and. at < last)
       call read_page(list(at + 1:at + page_entry), is_done)
@@ -543,6 +593,7 @@ contains
     if (is_there) is_there = number_at(change, 1) == change_number + 1 .and. are_equal(last_check, change(17:48))
     if (.not. is_there) return
     call copy_part(e%header, 65, last_check, 1, 32)
+    call keep_near(log_at, int(stored_size(e%size), int64))
     log_at = log_at + stored_size(e%size)
     change_number = change_number + 1
     at = 64
@@ -570,7 +621,9 @@ contains
       if (.not. is_done) return
       at = at + (length + 7)/8*8
     end do
-    if (goes_on > 0) log_at = goes_on
+    if (goes_on <= 0) return
+    log_at = goes_on
+    call fetch(log_at, region_size)
   end subroutine read_change
 
   subroutine put_logged(kind, at, length, is_done)   ! a value that stands in the change
@@ -596,9 +649,24 @@ contains
     call add_pack(address, int(length), records, change(at + 1:at + 32), n)
     is_done = n > 0
     if (is_done) call continue_behind(goal_of(p(n)%holds_nodes), address + stored_size(int(length)))
-    if (is_done) call add_pack_values(n, is_done)
     call forget_values()               ! as when it was written: all that waited stand in it
+    if (.not. is_done) return
+    late = late + 1
+    logged_packs = logged_packs + 1
+    late_pack(late) = n
+    if (late == size(late_pack)) call add_late_packs(is_done)
   end subroutine take_pack
+
+  subroutine add_late_packs(is_done)   ! nothing before has asked for their values, else the log would name them once more
+    logical, intent(out) :: is_done
+    integer :: i
+    is_done = .true.
+    call read_tables_ahead(late_pack(1:late))
+    do i = 1, late
+      if (is_done) call add_pack_values(late_pack(i), is_done)
+    end do
+    late = 0
+  end subroutine add_late_packs
 
   subroutine take_name(at, count, is_done)
     integer, intent(in) :: at
@@ -627,6 +695,7 @@ contains
     at = log_at
     do while (at < log_at + 2*change_room .and. mod(at, region_size) + unit <= region_size)
       call read_envelope(at, kind_change, e, change, is_there)
+      if (.not. is_readable) trouble = trouble_disk  ! a bucket that does not answer is not the end of the log
       if (is_there) is_there = e%size >= 64
       if (is_there) is_there = number_at(change, 1) > change_number .and. number_at(change, 49) == 1
       if (is_there) trouble = trouble_damage

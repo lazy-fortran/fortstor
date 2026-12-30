@@ -3,7 +3,8 @@
 module values
   use, intrinsic :: iso_fortran_env, only: int64
   use hashes, only: hash_state, start_hash, add_to_hash
-  use store_disk, only: disk_bytes
+  use store_disk, only: disk_bytes, read_ahead
+  use blocks, only: place_of_part, keep_part
   use byte_numbers, only: number_at, put_number, get_hash, finish_hash, copy_part, clear_part
   use envelopes, only: kind_pack
   use packs, only: p, add_pack, read_pack, records_number, set_records, goal_of
@@ -18,9 +19,10 @@ module values
   public :: value_place, find_value, has_value, value_size, read_value, read_record, put_value, put_node, put_record, start_value, &
             add_to_value, end_value, kind_bytes, kind_pieces
   ! For the store
-  public :: open_values, forget_values, write_pack, add_pack_values, open_pack_table, read_pack_entry, pack_entry, enter_place, &
-            move_value, forget_known, waiting, waiting_count, logged_waiting, content, pack_room, largest_pack, &
-            bytes_waiting, values_index, is_large, may_write, logged_limit, new_packs, new_pack, new_pack_limit
+  public :: open_values, forget_values, write_pack, add_pack_values, read_tables_ahead, tables_limit, open_pack_table, &
+            read_pack_entry, pack_entry, enter_place, move_value, forget_known, waiting, waiting_count, logged_waiting, &
+            content, pack_room, largest_pack, bytes_waiting, values_index, is_large, may_write, is_replay, logged_limit, &
+            new_packs, new_pack, new_pack_limit
 
   integer, parameter :: kind_bytes = 1, kind_pieces = 2
   integer, parameter :: largest_record = 1048576, least_piece = 262144, largest_piece = 4194304
@@ -56,6 +58,9 @@ module values
   type(index_table) :: values_index
   logical :: is_large = .false.        ! the change that is being made is too large for the log
   logical :: may_write = .true.        ! while the store opens nothing is written
+  logical :: is_replay = .false.       ! values come from the log, which has none that was known before
+  integer, parameter :: tables_limit = 256           ! that are read at the same time
+  integer(int64) :: table_at(2*tables_limit), table_length(2*tables_limit)
   integer :: new_pack(new_pack_limit), new_packs = 0             ! those that the log does not know
 
   integer, parameter :: known_slots = 4096           ! values that were looked for last
@@ -343,7 +348,10 @@ contains
     integer, intent(in) :: kind
     logical, intent(in) :: is_node
     character(len=1), intent(in) :: bytes(:), hash(:)
-    if (has_value(hash) .or. trouble /= 0) return
+    if (trouble /= 0) return
+    if (.not. is_replay) then
+      if (has_value(hash)) return
+    end if
     call make_room(size(bytes))
     if (trouble /= 0) return
     call add_waiting(kind, is_node, size(bytes), hash)
@@ -528,10 +536,11 @@ contains
     character(len=1) :: hash(32), check(32)
     type(value_place) :: place
     integer(int64) :: address
-    integer :: i, at, n, count, bytes
+    integer :: i, at, n, count, bytes, table
     if (trouble /= 0) return
     call put_frames(is_node, at, count, bytes)
     if (count == 0) return
+    table = at
     do i = 1, waiting_count
       if (waiting(i)%is_node .neqv. is_node) cycle
       call get_new_place(i, place)
@@ -549,6 +558,7 @@ contains
     call add_pack(address, at + table_end, records_number(bytes, is_node), hash, n)
     if (n == 0) trouble = trouble_full
     if (n == 0) return
+    call keep_part(address, p(n)%size, table)
     if (new_packs == new_pack_limit) then
       is_large = .true.
     else
@@ -610,6 +620,26 @@ contains
     is_done = (kind == kind_bytes .or. kind == kind_pieces) .and. place%size <= largest_piece .and. place%frame <= p(n)%size
     if (is_done) place%kind = int(kind)
   end subroutine read_pack_entry
+
+  subroutine read_tables_ahead(n)      ! of these packs, at most tables_limit, first their ends, which tell where the tables begin
+    integer, intent(in) :: n(:)
+    integer(int64) :: written
+    integer :: i, count, first
+    logical :: is_done
+    do i = 1, size(n)
+      table_at(2*i - 1) = p(n(i))%address            ! the header
+      table_length(2*i - 1) = 1
+      call place_of_part(p(n(i))%address, p(n(i))%size, max(0, p(n(i))%size - table_end), table_at(2*i), table_length(2*i))
+    end do
+    call read_ahead(table_at(1:2*size(n)), table_length(1:2*size(n)))
+    do i = 1, size(n)
+      call open_pack_table(n(i), count, first, written, is_done)
+      if (.not. is_done) first = 0
+      call keep_part(p(n(i))%address, p(n(i))%size, first)
+      call place_of_part(p(n(i))%address, p(n(i))%size, first, table_at(i), table_length(i))
+    end do
+    call read_ahead(table_at(1:size(n)), table_length(1:size(n)))
+  end subroutine read_tables_ahead
 
   subroutine add_pack_values(n, is_done)             ! by the table at the end of the pack, which holds all values that wait
     integer, intent(in) :: n

@@ -368,7 +368,7 @@ contains
     do while (is_done .and. at < length)
       bytes = min(index_block, length - at)
       if (b == 0) bytes = min(index_first, length)
-      call read_index_block(t%f(n)%address, length, b, t%content(at + 1:at + bytes), is_done)
+      call read_index_block(t%f(n)%address, length, b, length, t%content(at + 1:at + bytes), is_done)
       at = at + bytes
       b = b + 1
     end do

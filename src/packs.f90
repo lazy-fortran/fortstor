@@ -2,14 +2,14 @@
 module packs
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, put_number, copy_part, clear_part
-  use envelopes, only: envelope, kind_pack, kind_packs, largest_content
+  use envelopes, only: envelope, stored_size, kind_pack, kind_packs, largest_content
   use regions, only: for_index, for_packs, for_nodes
   use blocks, only: read_part, read_envelope
   use writing, only: write_envelope, trouble
   implicit none
   private
   public :: pack, p, pack_count, open_packs, forget_packs, add_pack, drop_pack, pack_sizes, records_number, set_records, goal_of, &
-            read_pack, page_count, page_limit, page_address, write_pages, read_page, put_pages, page_entry
+            read_pack, page_count, page_limit, page_address, page_bytes, largest_page, write_pages, read_page, put_pages, page_entry
 
   type :: pack
     integer(int64) :: address          ! 0: there is no pack with this number
@@ -25,6 +25,7 @@ module packs
   integer :: free_number = 0
 
   integer, parameter :: in_page = 1024, entry_size = 48, page_entry = 40
+  integer, parameter :: largest_page = 53248         ! bytes on the disk
   integer :: page_limit = 0
   integer(int64), allocatable :: page_address(:)     ! 0: it was never written
   character(len=1), allocatable :: page_hash(:)
@@ -57,6 +58,12 @@ contains
     integer :: r
     r = (pack_count + in_page - 1)/in_page
   end function page_count
+
+  function page_bytes(i) result(r)     ! on the disk
+    integer, intent(in) :: i
+    integer :: r
+    r = stored_size(min(in_page, pack_count - (i - 1)*in_page)*entry_size)
+  end function page_bytes
 
   subroutine add_pack(address, length, records, hash, n)      ! n is 0 if there are too many
     integer(int64), intent(in) :: address, records             ! records: as set_records

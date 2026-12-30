@@ -6,7 +6,7 @@ module store_disk
   private
   external :: put_byte
   public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, free_region, is_region_ready, open_disk, cut_power, &
-            writes_left, damage_log, damaged_kind, wipe, show_disk, random
+            read_ahead, keep_near, forget_near, writes_left, damage_log, hide_log, damaged_kind, wipe, show_disk, random
 
   integer, parameter :: sector = 512, region = 67108864
   integer, allocatable :: filled(:)    ! bytes of each region up to the last one written
@@ -19,7 +19,7 @@ module store_disk
   integer :: damaged_kind = 0          ! the next envelope of this kind gets a wrong bit, and the disk does not tell
   integer, parameter :: place_limit = 20000
   integer :: places(place_limit), lengths(place_limit), writes = 0       ! for show_disk
-  integer(int64) :: last_change = 0, change_before = 0
+  integer(int64) :: last_change = 0, change_before = 0, hidden = -1              ! hidden: a place that cannot be read
 
 contains
 
@@ -63,8 +63,22 @@ contains
     character(len=1), intent(inout) :: bytes(:)
     logical, intent(out) :: is_done
     is_done = at >= 0 .and. at + size(bytes) <= size(now) .and. mod(at, 4096_int64) == 0 .and. mod(size(bytes), 4096) == 0
+    if (hidden >= at .and. hidden < at + size(bytes)) is_done = .false.
     if (is_done) call copy_part(now, int(at) + 1, bytes, 1, size(bytes))
   end subroutine read_disk
+
+  subroutine read_ahead(at, length)    ! every place is equally near
+    integer(int64), intent(in) :: at(:), length(:)
+    if (size(at) /= size(length)) stop 1
+  end subroutine read_ahead
+
+  subroutine keep_near(at, length)
+    integer(int64), intent(in) :: at, length
+    if (at < 0 .or. length < 1) stop 1
+  end subroutine keep_near
+
+  subroutine forget_near()
+  end subroutine forget_near
 
   subroutine write_disk(at, bytes, is_done)
     integer(int64), intent(in) :: at
@@ -161,6 +175,12 @@ contains
     at = int(change_before) + 200
     now(at) = achar(ieor(ichar(now(at)), 1))
   end subroutine damage_log
+
+  subroutine hide_log(is_hidden)       ! the last change
+    logical, intent(in) :: is_hidden
+    hidden = -1
+    if (is_hidden) hidden = last_change
+  end subroutine hide_log
 
   subroutine wipe(at, count)
     integer, intent(in) :: at, count
