@@ -4,10 +4,10 @@ module merges
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, put_number, copy_part
   use index_files, only: write_index_file, read_index_block, index_block, index_first
-  use sorted_runs, only: index_table, entry_size, file_size, is_less, run_entries, words_of, blocks_of, head_size, &
-                         most_entries, level_limit, forget_memory, run_at, append_file, new_file, drop_first_file, take_head, &
-                         read_head, filter_word, filter_bits, first_block, entries_in, read_entries, entries_before, width, &
-                         runs_in_level
+  use sorted_runs, only: index_table, entry_size, file_size, is_less, run_entries, words_of, blocks_of, first_entry, entry_place, &
+                         head_place, most_entries, level_limit, forget_memory, run_at, append_file, new_file, drop_first_file, &
+                         take_head, read_head, filter_word, filter_bits, first_block, entries_in, read_entries, entries_before, &
+                         width, runs_in_level
   implicit none
   private
   public :: flush_entries, merge_some, move_index_files, check_new_files, forget_new_files
@@ -23,7 +23,7 @@ contains
     integer, intent(in) :: n
     integer(int64), intent(in) :: h1, h2, h3, a, b
     integer :: at
-    at = t%entries_at + (n - 1)*entry_size
+    at = entry_place(n - 1)
     call put_number(t%content, at + 1, h1)
     call put_number(t%content, at + 9, h2)
     call put_number(t%content, at + 17, h3)
@@ -38,20 +38,22 @@ contains
     type(index_table), intent(inout) :: t
     integer, intent(in) :: count, n, level
     logical, intent(out) :: is_done
-    integer :: file, start, i, at, blocks, words
+    integer :: file, head, i, at, blocks, words
     blocks = blocks_of(count)
     words = words_of(count)
-    start = t%entries_at - head_size(count)
-    do i = start + 1, t%entries_at
+    head = head_place(count)
+    do i = entry_place(min(count, first_entry(1)) - 1) + entry_size + 1, entry_place(first_entry(1))
+      if (count > first_entry(1)) t%content(i) = achar(0)
+    end do
+    do i = head + 1, file_size(count)
       t%content(i) = achar(0)
     end do
     do i = 1, blocks
-      at = t%entries_at + (i - 1)*index_block
-      call copy_part(t%content, at + 1, t%content, start + 8*i - 7, 8)
+      call copy_part(t%content, entry_place(first_entry(i - 1)) + 1, t%content, head + 8*i - 7, 8)
     end do
     do i = 1, count
-      at = t%entries_at + (i - 1)*entry_size
-      call add_bits(t%content, start + 8*(blocks + filter_word(number_at(t%content, at + 9), words)) - 7, &
+      at = entry_place(i - 1)
+      call add_bits(t%content, head + 8*(blocks + filter_word(number_at(t%content, at + 9), words)) - 7, &
                     filter_bits(number_at(t%content, at + 17)))
     end do
     call new_file(t, file)
@@ -63,9 +65,9 @@ contains
     do i = 1, 3
       t%f(file)%last(i) = t%new_last(i)
     end do
-    call write_index_file(t%content(start + 1:start + file_size(count)), t%f(file)%address, t%f(file)%hash, is_done)
+    call write_index_file(t%content(1:file_size(count)), t%f(file)%address, t%f(file)%hash, is_done)
     if (.not. is_done) return
-    call take_head(t, file, t%content, start)
+    call take_head(t, file, t%content, head)
     call append_file(t, n, file)
   end subroutine write_file
 
@@ -282,7 +284,7 @@ contains
       h3 = h(3*best)
       e = (best - 1)*index_block + at(best)*entry_size
       if (.not. forgets .or. number_at(t%block, e + 25) /= 0) then
-        call copy_part(t%block, e + 1, t%content, t%entries_at + n*entry_size + 1, entry_size)
+        call copy_part(t%block, e + 1, t%content, entry_place(n) + 1, entry_size)
         n = n + 1
       end if
       do i = 1, width
@@ -296,7 +298,7 @@ contains
     end do
     if (n > 0) then
       do i = 1, 3
-        t%new_last(i) = number_at(t%content, t%entries_at + (n - 1)*entry_size + 8*i - 7)
+        t%new_last(i) = number_at(t%content, entry_place(n - 1) + 8*i - 7)
       end do
       call write_file(t, n, new, level + 1, is_done)
       if (.not. is_done) return

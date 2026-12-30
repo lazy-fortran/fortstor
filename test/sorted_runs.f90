@@ -17,7 +17,7 @@ program test_sorted_runs
   logical :: has_equal_starts
 
   call make_index_table(t, memory, blocks, places, 20)
-  call open_places(places, file_size(blocks*1638))
+  call open_places(places, file_size(1634 + (blocks - 1)*1638))
   allocate (saved(200000))
   has_equal_starts = .false.
   call test_all()

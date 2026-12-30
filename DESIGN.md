@@ -98,20 +98,30 @@ Only the copies that can fail apart count. Two folders on one disk are one, and 
 
 ## Large vaults
 
-*Planned.* The first large user has more than 100 million web pages, most of them a few KiB long.
+*The index is there, the rest is planned.* The first large user has more than 100 million web pages, most of them a few KiB long.
 
 | Need | Way |
 |---|---|
-| 10 billion contents in a vault | the start record names a list of index files instead of holding it. Files are sorted runs that are merged in levels |
+| 10 billion contents in a vault | the index is a set of sorted runs on the disk that are merged in levels, see [Index](FORMAT.md#index) |
 | many small contents | those stored together are compressed together with Zstandard from [fortzip](https://github.com/lazy-fortran/fortzip) in blocks that can be read alone. The hash is that of the original bytes. What does not shrink stays as it is |
 | many changes at random keys | recent changes to a map are kept in small sorted runs and merged later, so that a change does not rewrite a path from leaf to root |
 | versions of an entry | keys that end with a time. Equal contents are stored once |
 | room without rewriting | originals and results that can be computed again lie in separate packs. A full device drops whole packs of results, and originals that have a copy below |
-| memory | the index stays on disk. Memory holds blocks read recently and the entries that no index file has yet, both within a fixed budget |
+| memory | the index stays on disk. Memory holds blocks read recently, the entries that no index file has yet and filters of the index files, all within a fixed budget |
 | several stores | everything that belongs to an open store lies in one record, so that a program opens as many as it needs |
 | deletion that has to be complete | a content removed for good leaves all packs on all devices within a time that the vault states |
 
-Each way is measured with 100 million entries before the format takes it in.
+Each way is measured with 100 million entries before the format takes it in. The index with 100 million entries, without encryption, on an SSD:
+
+| | |
+|---|---|
+| finding a content | 2.0 blocks of 64 KiB, 30 us if the system has them in memory |
+| finding that there is none | 1.0 block, 16 us |
+| opening and the first search | 26 ms |
+| adding | 0.6 us for each entry, at most 0.8 s at once |
+| bytes written | 4.0 times the 40 bytes of an entry |
+
+Cleaning marks what is alive in a second index of the same kind, so it needs no more memory for many contents than for few. It empties a pack by the pack's own table. With a disk of 64 GB the library takes about 200 MB of memory, and 90 MB more once it cleans.
 
 ## Undecided
 
@@ -148,4 +158,4 @@ Web pages come first on Linux because the original collection stays until the ne
 **Two parts of the source.** The core has contents, maps, names, log and cleaning. It is written in the [Fortran of F1](https://github.com/lazy-fortran/ffc/blob/main/docs/f1.md) and also runs in FortOS. The devices for Linux, macOS and Windows and the
 compression use fortstd and fortzip in full Fortran. A program without compression refuses a vault that has it.
 
-Limits of the program, not of the format, that step 3 removes: one store in a program, 1,000 names, and 2,000,000 contents, since the index lies in memory. Later follows cutting of large files in machine language, since it limits saving to about 120 MB/s.
+Limits of the program, not of the format, that step 3 removes: one store in a program and 1,000 names. Cleaning stops without a change if more than 262,144 folders wait to be read at once. Later follows cutting of large files in machine language, since it limits saving to about 120 MB/s.

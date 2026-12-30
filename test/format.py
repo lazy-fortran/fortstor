@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 
-PACK, INDEX, CHANGE, START = 1, 2, 3, 4
+PACK, INDEX, CHANGE, START, LIST, PACKS = 1, 2, 3, 4, 6, 7
 BYTES, PIECES = 1, 2
 REMOVED, INLINE, HASH, BELOW = 0, 1, 2, 3
 BLOCK, HEADER, TAG, PAGE, REGION = 65536, 128, 16, 4096, 1 << 26
@@ -212,54 +212,140 @@ def read_map(root, get):
 
 # Pack and index
 
-def make_pack(records):
-    """records: hash -> (kind, bytes)"""
+def make_pack(records, count):
+    """records: hash -> (kind, bytes). count: number of the last change"""
     content, table = b"", []
     for name, (kind, record) in records.items():
-        table.append(name + numbers(0, len(content), len(record), kind))
+        table.append(name + numbers(len(content), len(record), kind))
         content = fill(content + record, 8)
-    return content + b"".join(sorted(table)) + numbers(len(table))
+    return content + b"".join(table) + numbers(count, len(table))
 
 
 def read_table(pack):
+    """hash, position, size, kind of each record"""
     n = number(pack.read(pack.size - 8, 8), 0)
-    if 64 * n + 8 > pack.size:
+    if 56 * n + 16 > pack.size:
         raise Damaged("table")
-    table = pack.read(pack.size - 8 - 64 * n, 64 * n)
-    return [table[64 * k:64 * k + 64] for k in range(n)]
+    table = pack.read(pack.size - 16 - 56 * n, 56 * n)
+    return [(table[k:k + 32], *struct.unpack_from("<qqq", table, k + 32)) for k in range(0, 56 * n, 56)]
 
 
-def make_index(packs):
-    """packs: list of hash, size of the content, table"""
-    content = numbers(len(packs), sum(len(table) for _, _, table in packs))
-    content = fill(content + b"".join(name + numbers(size, 0) for name, size, _ in packs), 64)
-    entries = [line[:32] + numbers(k + 1) + line[40:] for k, (_, _, table) in enumerate(packs) for line in table]
-    return content + b"".join(sorted(entries))
+LINE, IN_FIRST, IN_OTHER, LEVELS, RUNS, WIDTH = 40, 1634, 1638, 12, 9, 4
 
 
-def look_up(index, name):
-    """Hash and address of the pack, position, size, kind, or None. Reads near the expected place."""
-    n_packs, n = struct.unpack("<qq", index.read(0, 16))
-    start = 16 + 48 * n_packs
-    start += -start % 64
+def order(name):
+    """Entries are sorted by these three numbers without sign."""
+    return struct.unpack("<QQQ", name[:24])
+
+
+def place_of(n):
+    """of entry n from 0"""
+    return LINE * n if n < IN_FIRST else FIRST + LINE * (n - IN_FIRST)
+
+
+def block_starts(n):
+    """numbers of the entries that begin a block"""
+    return [0, *range(IN_FIRST, n, IN_OTHER)]
+
+
+def filter_place(name, n):
+    _, second, third = order(name)
+    return (second >> 1) % -(-n // 8), sum({1 << (third >> 6 * i & 63) for i in range(4)})
+
+
+def make_index(entries):
+    """entries: hash -> (number of the pack, position, size, kind). Returns the content of one file and its last hash"""
+    names = sorted(entries, key=order)
+    words = [0] * -(-len(names) // 8)
+    for name in names:
+        word, bits = filter_place(name, len(names))
+        words[word] |= bits
+    head = b"".join(names[k][:8] for k in block_starts(len(names))) + struct.pack(f"<{len(words)}Q", *words)
+    lines = [name[:24] + numbers(8 * pack + kind, position | size << 32) for name in names for pack, position, size, kind in [entries[name]]]
+    first = b"".join(lines[:IN_FIRST])
+    if len(lines) > IN_FIRST:
+        first = fill(first, FIRST)
+    return first + b"".join(lines[IN_FIRST:]) + head, names[-1][:24]
+
+
+def find_in_file(index, n, name):
+    """Number of the pack, position, size and kind, None, or False if the entry says that the value is gone"""
+    starts, head = block_starts(n), place_of(n - 1) + LINE
+    if index.size != head + 8 * (len(starts) + -(-n // 8)):
+        raise Damaged("size of an index file")
+    word, bits = filter_place(name, n)
+    is_possible = int.from_bytes(index.read(head + 8 * (len(starts) + word), 8), "little") & bits == bits
     low, high = 0, n
-    guess = int.from_bytes(name, "big") * n >> 256
-    step = 512
     while low < high:
-        middle = min(max(guess, low), high - 1)
-        line = index.read(start + 64 * middle, 64)
-        if line[:32] == name:
-            pack = number(line, 32)
-            place = index.read(16 + 48 * (pack - 1), 48)
-            return place[:32], number(place, 40), *struct.unpack("<qqq", line[40:])
-        if line[:32] < name:
-            low, guess = middle + 1, middle + step
+        middle = (low + high) // 2
+        line = index.read(place_of(middle), LINE)
+        if line[:24] == name[:24]:
+            if not is_possible or middle in starts and index.read(head + 8 * starts.index(middle), 8) != line[:8]:
+                raise Damaged("head of an index file")
+            place, where = number(line, 24), number(line, 32)
+            return (place >> 3, where & 0xFFFFFFFF, where >> 32, place & 7) if place else False
+        if order(line) < order(name):
+            low = middle + 1
         else:
-            high, guess = middle, middle - step
-        step = step * 2 if low < guess < high - 1 else 0
-        if step == 0:
-            guess, step = (low + high) // 2, 0
+            high = middle
     return None
+
+
+class Index:
+    """The list of index files that a start record names, and the pages with the packs"""
+
+    def __init__(self, content, open_envelope):
+        self.open = open_envelope
+        n = number(content, 0)
+        runs, pages = content[8:8 + n], content[16 + n:]
+        if number(content, 8 + n) != len(pages) or len(pages) % 40:
+            raise Damaged("list")
+        self.levels = [struct.unpack_from("<qqq", runs, 48 * k) + (runs[48 * k + 24:48 * k + 48],) for k in range(LEVELS)]
+        self.runs, position = [], 48 * LEVELS
+        for _ in range(LEVELS * RUNS):
+            count, position = number(runs, position), position + 8
+            self.runs.append([runs[p:p + 72] for p in range(position, position + 72 * count, 72)])
+            position += 72 * count
+        if position != n:
+            raise Damaged("list of runs")
+        self.packs = b"".join(open_envelope(pages[k:k + 32], number(pages, k + 32), PACKS).read() for k in range(0, len(pages), 40))
+
+    def find(self, name):
+        """hash and address of the pack, position, size, kind, or None"""
+        for level, (count, is_merging, _, bound) in enumerate(self.levels):
+            for k in reversed(range(count)):
+                if is_merging and k < WIDTH and order(name) <= order(bound):
+                    if k < WIDTH - 1:
+                        break
+                    k = RUNS - 1
+                files = [line for line in self.runs[level * RUNS + k] if order(line[48:72]) >= order(name)]
+                if not files:
+                    continue
+                index = self.open(files[0][:32], number(files[0], 32), INDEX)
+                found = find_in_file(index, number(files[0], 40), name)
+                if found is False:
+                    return None
+                if found:
+                    pack = self.packs[48 * found[0] - 48:48 * found[0]]
+                    return pack[:32], number(pack, 32), *found[1:]
+        return None
+
+
+def make_list(entries, packs, write):
+    """packs: hash, address, size. write stores an envelope and returns its hash and address"""
+    files = b""
+    if entries:
+        content, last = make_index(entries)
+        name, address = write(INDEX, content)
+        files = name + numbers(address, len(entries)) + last
+    runs = numbers(int(bool(entries)), 0, 0, 0, 0, 0) + bytes(48 * (LEVELS - 1))
+    runs += numbers(len(files) // 72) + files + bytes(8 * (LEVELS * RUNS - 1))
+    pages = b""
+    for k in range(0, len(packs), 1024):
+        page = b"".join(name + numbers(address, size) for name, address, size in packs[k:k + 1024])
+        name, address = write(PACKS, page)
+        pages += name + numbers(address)
+    return numbers(len(runs)) + runs + numbers(len(pages)) + pages
 
 
 # Change and start
@@ -341,9 +427,9 @@ class Store:
                 pass
         if not starts:
             raise Damaged("both start records")
-        start = max(starts, key=lambda content: number(content, 0))
+        start = max(starts, key=lambda content: number(content, 144))
         self.count, self.check, root = number(start, 0), start[8:40], start[40:72]
-        self.indices = [self.open(f"{self.home}/index/{start[88 + 40 * k:120 + 40 * k].hex()}", INDEX) for k in range(number(start, 80))]
+        self.index = Index(self.open_index(start[112:144], 0, LIST).read(), self.open_index)
         self.names = {key: (kind, rest) for key, kind, rest in read_map(root, self.get)}
         # a log file is named by its first change
         logs = sorted(os.listdir(f"{self.home}/log"))
@@ -362,8 +448,10 @@ class Store:
                 self.found[sha(rest)] = rest
             elif kind == 2:
                 pack = self.open_pack(rest[:32], number(rest, 32))
-                for line in read_table(pack):
-                    self.found[line[:32]] = (pack, *struct.unpack("<qqq", line[40:]))
+                if pack.size != number(rest, 40):
+                    raise Damaged("size of a pack")
+                for name, *place in read_table(pack):
+                    self.found[name] = (pack, *place)
             elif kind == 6:
                 self.found[rest[:32]] = Pieces(rest[32:])
             elif kind == 4:
@@ -373,6 +461,10 @@ class Store:
     def open(self, path, kind):
         return Envelope(open(path, "rb"), self.key, kind)
 
+    def open_index(self, name, address, kind):
+        assert address == 0
+        return self.open(f"{self.home}/index/{name.hex()}", kind)
+
     def open_pack(self, name, address):
         assert address == 0
         return self.open(f"{self.folder}/packs/{name.hex()}", PACK)
@@ -380,13 +472,10 @@ class Store:
     def get(self, name):
         found = self.found.get(name)
         if found is None:
-            for index in self.indices:
-                line = look_up(index, name)
-                if line:
-                    found = self.open_pack(line[0], line[1]), *line[2:]
-                    break
-            else:
+            line = self.index.find(name)
+            if line is None:
                 raise KeyError(name.hex())
+            found = self.open_pack(line[0], line[1]), *line[2:]
         if isinstance(found, bytes):
             return found
         if isinstance(found, Pieces):
@@ -413,9 +502,10 @@ class Disk(Store):
                 starts.append(Envelope(file, self.key, START, place).read())
             except Damaged:
                 pass
-        start = max(starts, key=lambda content: number(content, 0))
+        self.are_equal = len(starts) == 2 and number(starts[0], 144) == number(starts[1], 144)
+        start = max(starts, key=lambda content: number(content, 144))
         self.count, self.check, root, position = number(start, 0), start[8:40], start[40:72], number(start, 72)
-        self.indices = [Envelope(file, self.key, INDEX, number(start, 120 + 40 * k)) for k in range(number(start, 80))]
+        self.index = Index(self.open_index(start[112:144], number(start, 96), LIST).read(), self.open_index)
         self.names = {key: (kind, rest) for key, kind, rest in read_map(root, self.get)}
         while True:
             try:
@@ -431,11 +521,14 @@ class Disk(Store):
                 if kind == 5:
                     position = number(rest, 0)
 
-    def open_pack(self, name, address):
-        pack = Envelope(self.file, self.key, PACK, address)
+    def open_index(self, name, address, kind):
+        envelope = Envelope(self.file, self.key, kind, address)
         self.file.seek(address)
-        assert sha(self.file.read(pack.end - address)) == name
-        return pack
+        assert sha(self.file.read(envelope.end - address)) == name
+        return envelope
+
+    def open_pack(self, name, address):
+        return self.open_index(name, address, PACK)
 
 
 # Writing, as far as the example and the checks need it
@@ -449,7 +542,7 @@ class Writer:
         for name, content in ("format", b"fortstor 1\n"), ("lock", b""):
             with open(f"{folder}/{name}", "wb") as file:
                 file.write(content)
-        self.records, self.packs, self.names, self.starts = {}, [], {}, 0
+        self.records, self.packs, self.entries, self.names, self.starts = {}, [], {}, {}, 0
         self.count, self.check, self.log = 0, bytes(32), 1
 
     def seal(self, kind, content):
@@ -469,16 +562,26 @@ class Writer:
         return name
 
     def pack(self):
-        content = make_pack(self.records)
+        """Writes one with all records. Returns the item that names it"""
+        content = make_pack(self.records, self.count)
         stored = self.seal(PACK, content)
         name = sha(stored)
         with open(f"{self.folder}/packs/{name.hex()}", "wb") as file:
             file.write(stored)
-        n = number(content, len(content) - 8)
-        table = content[len(content) - 8 - 64 * n:-8]
-        self.packs.append((name, len(content), [table[64 * k:64 * k + 64] for k in range(n)]))
+        self.packs.append((name, 0, len(content)))
+        position = 0
+        for record_name, (kind, record) in self.records.items():
+            self.entries[record_name] = len(self.packs), position, len(record), kind
+            position += len(record) + -len(record) % 8
         self.records = {}
-        return name
+        return name + numbers(0, len(content))
+
+    def write_index(self, kind, content):
+        stored = self.seal(kind, content)
+        name = sha(stored)
+        with open(f"{self.home}/index/{name.hex()}", "wb") as file:
+            file.write(stored)
+        return name, 0
 
     def change(self, items, time, permanent=1):
         self.count += 1
@@ -494,17 +597,18 @@ class Writer:
                 self.names[key] = kind_of_entry, value + numbers(self.count, time)
 
     def start(self):
+        """Both start records"""
         root = make_map(self.names, self.put)
         self.pack()
-        stored = self.seal(INDEX, make_index(self.packs))
-        name = sha(stored)
-        with open(f"{self.home}/index/{name.hex()}", "wb") as file:
-            file.write(stored)
-        stored = self.seal(START, numbers(self.count) + self.check + root + numbers(0, 1) + name + numbers(0))
-        assert len(stored) == PAGE
-        with open(f"{self.home}/start.{self.starts % 2}", "wb") as file:
-            file.write(stored)
         self.starts += 1
+        for place in 0, 1:
+            content = make_list(self.entries, self.packs, self.write_index)
+            name, _ = self.write_index(LIST, content)
+            start = numbers(self.count) + self.check + root + numbers(0, 0, 0, 0, len(content)) + name + numbers(self.starts)
+            stored = self.seal(START, start)
+            assert len(stored) == PAGE
+            with open(f"{self.home}/start.{place}", "wb") as file:
+                file.write(stored)
         self.log = self.count + 1
 
 
@@ -527,7 +631,7 @@ def example(folder):
         hello = w.put(b"Hello, store\n")
         folder_map = make_map({b"hello.txt": (INLINE, b"Hello, store\n"),
                                b"large.txt": (HASH, w.put(b"0123456789" * 30) + numbers(300))}, w.put)
-        w.change([(2, w.pack() + numbers(0)), name_is(b"greeting", 1, hello), name_is(b"project", 2, folder_map)], YEAR_2027)
+        w.change([(2, w.pack()), name_is(b"greeting", 1, hello), name_is(b"project", 2, folder_map)], YEAR_2027)
         w.start()
         w.change([(1, b"A small value lies in the log.\n"), name_is(b"note", 1, sha(b"A small value lies in the log.\n")),
                   name_is_gone(b"greeting")], YEAR_2027 + 10**9)
@@ -639,14 +743,15 @@ def check_map():
 
 def check_index(work):
     rnd = random.Random(4)
-    tables = [(sha(numbers(p)), 1000, [sha(numbers(p, k)) + numbers(0, 8 * k, p, BYTES) for k in range(20000)]) for p in range(5)]
-    with open(f"{work}/i", "wb") as file:
-        file.write(seal(INDEX, make_index(tables), None, bytes(32)))
-    with open(f"{work}/i", "rb") as file:
-        index = Envelope(file, None, INDEX)
-        good = all(look_up(index, sha(numbers(p, k))) == (sha(numbers(p)), 0, 8 * k, p, BYTES) for p, k in ((rnd.randrange(5), rnd.randrange(20000)) for _ in range(300)))
-        check("the index finds every value and its pack", good)
-        check("and no other", all(look_up(index, rnd.randbytes(32)) is None for _ in range(100)))
+    for n in 1, 1634, 1635, 3272, 3273, 100000:
+        entries = {sha(numbers(n, k)): (k % 5 + 1, 8 * k, k % 99, BYTES) for k in range(n)}
+        with open(f"{work}/i", "wb") as file:
+            file.write(seal(INDEX, make_index(entries)[0], None, bytes(32)))
+        with open(f"{work}/i", "rb") as file:
+            index = Envelope(file, None, INDEX)
+            good = all(find_in_file(index, n, name) == entries[name] for name in rnd.sample(sorted(entries), min(n, 300)))
+            check(f"an index file with {n} entries finds each value", good)
+            check("and no other", all(find_in_file(index, n, rnd.randbytes(32)) is None for _ in range(100)))
 
 
 def check_log(work):
@@ -704,7 +809,7 @@ def check_start(work):
     w = Writer(folder, "0" * 16)
     w.start()
     large = random.Random(6).randbytes(3 << 20)
-    w.change([name_is(b"a", 1, w.put(large)), (2, w.pack() + numbers(0))], 1)
+    w.change([name_is(b"a", 1, w.put(large)), (2, w.pack())], 1)
     w.start()
     w.change([name_is_gone(b"a")], 2)
     store = Store(folder, "0" * 16)
@@ -739,7 +844,7 @@ def fill_disk(path, disk):
             place, length = struct.unpack("<qq", head)
             disk.seek(place)
             disk.write(file.read(length))
-    disk.truncate(402653184)
+    disk.truncate(536870912)
     disk.flush()
 
 
@@ -786,6 +891,7 @@ def check_disk(path, disk):
     fill_disk(path, disk)
     values = sequence(9000000)
     store = Disk(disk, b"pppp")
+    check("both start records say the same", store.are_equal)
     check("the recovery key opens the same store", open_lock(disk, 2, b"r" * 32) == store.key)
     for k, size in enumerate((0, 70000, 600000, 9000000)):
         kind, rest = store.names[b"n%d" % (k + 1)]

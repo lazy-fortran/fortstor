@@ -112,7 +112,8 @@ contains
         call put_number(page, at + 41, int(p(n)%size, int64))
       end do
       address = -1
-      call write_envelope(for_index, kind_packs, page, address, hash, check)
+      n = min(in_page, pack_count - (i - 1)*in_page)
+      call write_envelope(for_index, kind_packs, page(1:n*entry_size), address, hash, check)
       if (trouble /= 0) return
       page_address(i) = address
       call copy_part(hash, 1, page_hash, 32*i - 31, 32)
@@ -134,16 +135,17 @@ contains
     character(len=1), intent(in) :: line(:)
     logical, intent(out) :: is_done
     type(envelope) :: e
-    integer :: i, k, n, at
+    integer :: i, k, n, at, count
     integer(int64) :: length
     i = page_count() + 1
     is_done = i <= page_limit
     if (is_done) call read_envelope(number_at(line, 33), kind_packs, e, page, is_done)
-    if (is_done) is_done = e%size == size(page)
+    if (is_done) is_done = mod(e%size, entry_size) == 0 .and. pack_count == (i - 1)*in_page
     if (.not. is_done) return
     call copy_part(line, 1, page_hash, 32*i - 31, 32)
     page_address(i) = number_at(line, 33)
-    do k = in_page, 1, -1              ! the lowest free number is taken first
+    count = e%size/entry_size
+    do k = count, 1, -1                ! the lowest free number is taken first
       n = (i - 1)*in_page + k
       at = (k - 1)*entry_size
       p(n)%address = number_at(page, at + 33)
@@ -157,6 +159,6 @@ contains
       p(n)%next = free_number
       free_number = n
     end do
-    pack_count = i*in_page
+    pack_count = pack_count + count
   end subroutine read_page
 end module packs

@@ -9,12 +9,13 @@ module sorted_runs
   public :: index_table, make_index_table, change_memory, double_memory, clear_index_table, add_entry, find_entry, is_index_full, &
             save_index_table, load_index_table, saved_size, entry_count, file_size, entry_size, index_places
   ! For merges
-  public :: is_less, run_entries, blocks_of, words_of, head_size, most_entries, forget_memory, &
+  public :: is_less, run_entries, blocks_of, words_of, first_entry, entry_place, head_place, most_entries, forget_memory, &
             run_at, append_file, new_file, drop_first_file, &
             take_head, read_head, filter_word, filter_bits, first_block, entries_in, read_entries, entries_before, level_limit, &
             width, runs_in_level
 
-  integer, parameter :: entry_size = 40, entries_in_block = index_block/entry_size
+  integer, parameter :: entry_size = 40
+  integer, parameter :: in_others = index_block/entry_size, in_first = index_first/entry_size         ! entries in a block
   integer, parameter :: level_limit = 12, width = 4, runs_in_level = 2*width + 1
   integer(int64), parameter :: top = ishft(1_int64, 63)
 
@@ -56,7 +57,6 @@ module sorted_runs
     integer, allocatable :: owner(:)                             ! file of the slot, 0: free
     character(len=1), allocatable :: block(:)                    ! one for each source of a merge, and one for searching
     character(len=1), allocatable :: content(:)                  ! file that is written
-    integer :: entries_at              ! in content
     integer(int64) :: new_last(3)
     integer(int64) :: reads            ! blocks read, to be looked at by tests
   end type index_table
@@ -75,13 +75,21 @@ contains
     r = ieor(a3, top) < ieor(b3, top)
   end function is_less
 
-  ! ------ Sizes of a file: fences and filter, room up to the next block, entries
+  ! ------ Places in a file: the entries, then the fences and the filter
 
   function blocks_of(entries) result(r)
     integer, intent(in) :: entries
     integer :: r
-    r = (entries + entries_in_block - 1)/entries_in_block
+    r = 1
+    if (entries > in_first) r = 2 + (entries - in_first - 1)/in_others
   end function blocks_of
+
+  function first_entry(b) result(r)    ! of a block, both from 0
+    integer, intent(in) :: b
+    integer :: r
+    r = 0
+    if (b > 0) r = in_first + (b - 1)*in_others
+  end function first_entry
 
   function words_of(entries) result(r)               ! of the filter: 8 bits for each entry
     integer, intent(in) :: entries
@@ -89,30 +97,29 @@ contains
     r = (entries + 7)/8
   end function words_of
 
-  function head_blocks(entries) result(r)
-    integer, intent(in) :: entries
-    integer :: r, bytes
-    bytes = 8*(blocks_of(entries) + words_of(entries))
-    r = 1
-    if (bytes > index_first) r = 1 + (bytes - index_first + index_block - 1)/index_block
-  end function head_blocks
+  function entry_place(n) result(r)    ! of entry n from 0. The first block has a little room behind its entries
+    integer, intent(in) :: n
+    integer :: r
+    r = n*entry_size
+    if (n >= in_first) r = index_first + (n - in_first)*entry_size
+  end function entry_place
 
-  function head_size(entries) result(r)
+  function head_place(entries) result(r)             ! of fences and filter
     integer, intent(in) :: entries
     integer :: r
-    r = index_first + (head_blocks(entries) - 1)*index_block
-  end function head_size
+    r = entry_place(entries - 1) + entry_size
+  end function head_place
 
   function file_size(entries) result(r)
     integer, intent(in) :: entries
     integer :: r
-    r = head_size(entries) + entries*entry_size
+    r = head_place(entries) + 8*(blocks_of(entries) + words_of(entries))
   end function file_size
 
   function most_entries(t) result(r)                 ! in a file
     type(index_table), intent(in) :: t
     integer :: r
-    r = t%blocks_in_file*entries_in_block
+    r = first_entry(t%blocks_in_file)
   end function most_entries
 
   ! ------ Beginning
@@ -128,8 +135,7 @@ contains
     allocate (t%f(file_limit), t%list(2*file_limit + 64), t%fence(file_limit*blocks_in_file))
     allocate (t%filter(filter_slots*t%filter_words), t%owner(filter_slots))
     allocate (t%block((width + 1)*index_block))
-    t%entries_at = head_size(most_entries(t))
-    allocate (t%content(t%entries_at + most_entries(t)*entry_size))
+    allocate (t%content(file_size(most_entries(t))))
     call change_memory(t, memory_limit)
     call clear_index_table(t)
   end subroutine make_index_table
@@ -399,19 +405,26 @@ contains
     type(index_table), intent(inout) :: t
     integer, intent(in) :: n
     logical, intent(out) :: is_done
-    integer :: b, at, bytes
+    integer :: b, at, bytes, first
     is_done = t%f(n)%fences >= 0
     if (is_done) return
+    first = head_place(t%f(n)%entries)               ! bytes of the file before first are not needed
     at = 0
-    do b = 0, head_blocks(t%f(n)%entries) - 1
+    b = 0
+    do while (at < file_size(t%f(n)%entries))
       bytes = index_block
       if (b == 0) bytes = index_first
-      call read_index_block(t%f(n)%address, file_size(t%f(n)%entries), b, t%content(at + 1:at + bytes), is_done)
-      if (.not. is_done) return
-      t%reads = t%reads + 1
+      bytes = min(bytes, file_size(t%f(n)%entries) - at)
+      if (at + bytes > first) then
+        call read_index_block(t%f(n)%address, file_size(t%f(n)%entries), b, t%content(at + 1:at + bytes), is_done)
+        if (.not. is_done) return
+        t%reads = t%reads + 1
+      end if
       at = at + bytes
+      b = b + 1
     end do
-    call take_head(t, n, t%content, 0)
+    is_done = .true.
+    call take_head(t, n, t%content, first)
   end subroutine read_head
 
   function filter_word(h2, words) result(r)
@@ -467,7 +480,7 @@ contains
     type(index_table), intent(in) :: t
     integer, intent(in) :: n, b
     integer :: r
-    r = min(entries_in_block, t%f(n)%entries - (b - 1)*entries_in_block)
+    r = min(first_entry(b), t%f(n)%entries) - first_entry(b - 1)
   end function entries_in
 
   subroutine read_entries(t, n, b, place, is_done)   ! block b of the entries of file n
@@ -476,7 +489,7 @@ contains
     logical, intent(out) :: is_done
     integer :: at
     at = (place - 1)*index_block
-    call read_index_block(t%f(n)%address, file_size(t%f(n)%entries), head_blocks(t%f(n)%entries) + b - 1, &
+    call read_index_block(t%f(n)%address, file_size(t%f(n)%entries), b - 1, &
                           t%block(at + 1:at + entries_in(t, n, b)*entry_size), is_done)
     t%reads = t%reads + 1
   end subroutine read_entries

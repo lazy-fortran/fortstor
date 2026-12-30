@@ -8,7 +8,7 @@ module recovery
   use regions, only: region_size, region_count, take_all_regions, clear_marks, mark_region
   use blocks, only: set_domain_key, read_header, read_envelope
   use writing, only: hash_envelope, change_number
-  use packs, only: p, pack_count, add_pack
+  use packs, only: p, pack_count, add_pack, drop_pack
   use values, only: value_place, find_value, enter_place, open_pack_table, read_pack_entry, pack_entry, may_write, &
                     bytes_waiting, waiting_count, waiting, pack_room
   use names, only: name_count, count_of
@@ -99,13 +99,17 @@ contains
     integer, intent(inout) :: length
     type(envelope) :: e
     character(len=1) :: hash(32)
-    integer :: n
+    integer :: n, count, at_entry
+    integer(int64) :: before
     logical :: is_there
     call read_header(at, kind_pack, e, is_there)
-    if (.not. is_there) return
-    length = stored_size(e%size)
-    call hash_envelope(at, e%size, hash, is_there)
+    if (is_there) call hash_envelope(at, e%size, hash, is_there)
+    n = 0
     if (is_there) call add_pack(at, e%size, hash, n)
+    if (n == 0) return
+    call open_pack_table(n, count, at_entry, before, is_there)
+    if (is_there) length = stored_size(e%size)
+    if (.not. is_there) call drop_pack(n)            ! a power cut left only its beginning
   end subroutine take_found_pack
 
   subroutine add_found_values(n)       ! of several copies the latest counts, as cleaning moved it
