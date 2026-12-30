@@ -10,7 +10,7 @@ auto-tests = false
 
 [dependencies]
 fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "60fbcff9dd58d473d17b5422cb450d5fae2f8922" }
-fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "9a034dcb63d7cfc92f742e1e13594738fb6039b0" }
+fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "cf269336896bcb33afbd03cdedda32fda4756c34" }
 fortweb = { git = "https://github.com/lazy-fortran/fortweb.git", rev = "e61988266e076c5978176e31f8230226f0729821" }
 
 [[executable]]

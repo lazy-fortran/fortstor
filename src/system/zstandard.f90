@@ -40,11 +40,13 @@ contains
     call expand_with(read_work, bytes, goal, is_done)
   end subroutine expand
 
-  subroutine expand_with(x, bytes, goal, is_done)    ! may run in several threads, each with its own memory
+  ! May run in several threads, each with its own memory. With least it ends when goal has so many bytes, which nobody has checked
+  subroutine expand_with(x, bytes, goal, is_done, least)
     type(expanding), intent(inout) :: x
     character(len=1), intent(in), target, contiguous :: bytes(:)
     character(len=1), intent(inout), target, contiguous :: goal(:)
     logical, intent(out) :: is_done
+    integer(int64), intent(in), optional :: least
     integer(int8), pointer, contiguous :: from(:), to(:)
     integer(int64) :: n
     integer :: status
@@ -52,7 +54,8 @@ contains
     if (.not. is_done) return
     call c_f_pointer(c_loc(bytes), from, [size(bytes)])
     call c_f_pointer(c_loc(goal), to, [size(goal)])
-    call zstd_decompress_into(from, to, n, status, x%work)
+    call zstd_decompress_into(from, to, n, status, x%work, least)
     is_done = status == ZIP_OK .and. n == size(goal)
+    if (present(least)) is_done = status == ZIP_OK .and. n >= least
   end subroutine expand_with
 end module compression

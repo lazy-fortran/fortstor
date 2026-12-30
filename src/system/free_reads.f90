@@ -89,7 +89,7 @@ contains
         if (size(o%records) < records) deallocate (o%records)
       end if
       if (.not. allocated(o%records)) allocate (o%records(max(records, 4*frame_size)))
-      call expand_with(o%work, o%part(first + 1:first + length), o%records(1:records), is_done)
+      call expand_with(o%work, o%part(first + 1:first + length), o%records(1:records), is_done, least=int(x%position + x%size, int64))
       if (.not. is_done) return
       call copy_part(o%records, x%position + 1, bytes, 1, x%size)
     end if
