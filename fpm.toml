@@ -9,9 +9,9 @@ auto-executables = false
 auto-tests = false
 
 [dependencies]
-fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "fc88cbc5a3b66dc4f01b0e8830505efe02612afb" }
-fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "594f94881c50ec40ad56361951911e97b304f6cc" }
-fortweb = { git = "https://github.com/lazy-fortran/fortweb.git", rev = "abe03ebd27591325f659521e19ff5b8509d2defd" }
+fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "6c433d9685202db19f4b3ed5929fa8a38aa0181d" }
+fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "9a034dcb63d7cfc92f742e1e13594738fb6039b0" }
+fortweb = { git = "https://github.com/lazy-fortran/fortweb.git", rev = "df81d440c62904005e15ed43754ec8c5732cf69f" }
 
 [[executable]]
 name = "fortstor-stress"
@@ -22,3 +22,6 @@ main = "stress.f90"
 name = "s3"
 source-dir = "test/s3"
 main = "s3.f90"
+
+[extra.fo]
+raise-pins = true
