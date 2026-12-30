@@ -133,7 +133,7 @@ contains
     if (is_layered) call fetch_ahead(at, length)
   end subroutine read_ahead
 
-  subroutine keep_near(at, length)     ! the next start reads this place. Only a quarter of the file holds such places
+  subroutine keep_near(at, length)     ! the next start reads this place. At most a quarter of the file and 1 GiB hold such places
     integer(int64), intent(in) :: at, length
     if (is_layered) call keep_blocks(at, length)
   end subroutine keep_near

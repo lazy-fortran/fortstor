@@ -3,7 +3,7 @@
 ! Objects never change. A list of them, replaced as a whole, tells a state that the disk had at one moment.
 module layered_disk
   use, intrinsic :: iso_fortran_env, only: int64
-  use kept_blocks, only: open_kept, enter_block, use_block, leave_block, next_to_go, held_here
+  use kept_blocks, only: open_kept, enter_block, use_block, leave_block, next_to_go, most_held
   use layer_table, only: region_state, part_bytes, block_bytes, region_blocks, piece_limit, region, is_remote, &
                          writer, next_object, seen_writer, open_table, load_table, save_table, note, sync_notes, shorten_journal, &
                          cut_region, add_piece, note_cut, note_bound, note_piece, note_remote, note_local, note_upload
@@ -20,6 +20,7 @@ module layered_disk
 
   integer(int64), parameter :: bound_step = 16777216_int64
   integer, parameter :: run_limit = 17, leaving_limit = 256
+  integer(int64), parameter :: held_limit = 16384    ! blocks for the next start
   type :: disk_parts                   ! that reads missed on the local device. Each is in one region
     integer :: count = 0, length(64) = 0
     integer(int64) :: at(64) = 0
@@ -53,7 +54,7 @@ contains
     limit = local_bytes/block_bytes
     blocks_held = 0
     call open_table(regions)
-    call open_kept(int(regions, int64)*region_blocks, limit/4)
+    call open_kept(int(regions, int64)*region_blocks, min(limit/4, held_limit))
     if (allocated(is_held)) deallocate (is_held, is_waiting, sent)
     if (allocated(dropped)) deallocate (dropped, fetched)
     allocate (is_held(int(regions, int64)*region_blocks), is_waiting(regions), source=.false.)
@@ -169,7 +170,7 @@ contains
 
   function layered_room() result(r)    ! bytes that can be written before an upload has to come
     integer(int64) :: r
-    r = max(0_int64, (limit - held_here)*block_bytes - bytes_to_upload())
+    r = max(0_int64, (limit - most_held)*block_bytes - bytes_to_upload())
   end function layered_room
 
   function bytes_to_upload() result(r)
