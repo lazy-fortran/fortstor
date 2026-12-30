@@ -41,4 +41,14 @@ for threads in 1 16; do                 # with an answer after 10 ms, one after 
 done
 rate=$(sed -n 's/^reads per s: *\([0-9]*\).*/\1/p' "$folder/out")
 [ "$rate" -gt 200 ] || fail "$rate reads per s by 16 threads: they wait for each other"
+
+# What the store tells of its size, for a new one. The list of its objects is one more, and the file system adds some blocks
+in_objects() { kill -USR1 $server; sleep 1; tail -1 "$folder/port"; }
+before=$(in_objects)
+FORTSTOR_PREFIX=other/ "$stress" "$folder/other" 64 write 40000 3000 200 > "$folder/out" 2>&1 || fail "another store: $(cat "$folder/out")"
+read -r here stored < <(sed -n 's/^bytes here: \([0-9]*\)  in objects: \([0-9]*\)$/\1 \2/p' "$folder/out")
+file=$(($(du -k "$folder/other" | cut -f1)*1024)) objects=$(($(in_objects) - before))
+echo "told: $here bytes here, $stored in objects. There are $file and $objects"
+[ $((here - file)) -le 1048576 ] && [ $((file - here)) -le 1048576 ] || fail "wrong bytes here"
+[ $((objects - stored)) -ge 0 ] && [ $((objects - stored)) -le 65536 ] || fail "wrong bytes in objects"
 echo "right: all is made again from the objects"

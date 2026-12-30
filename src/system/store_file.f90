@@ -5,16 +5,17 @@ module store_disk
   use fortstd_status, only: status_t
   use fortstd_system, only: file_t, file_open, file_close, file_lock, file_read_at, file_write_at, file_sync, file_free_part, &
                             folder_sync, OPEN_READ_WRITE, CREATE_IF_MISSING, system_bytes => random_bytes
-  use layer_table, only: part_bytes
+  use layer_lock, only: hold, release
+  use layer_table, only: block_bytes, part_bytes, region
   use layer_thread, only: start_uploads, stop_uploads, finish_upload
   use layered_disk, only: open_layered, layered_read, layered_write, layered_flush, layered_free, is_layered_ready, layered_room, &
-                          bytes_to_upload
+                          blocks_held, bytes_to_upload
   use local_device, only: open_device, close_device
   use objects, only: open_objects, is_answering
   implicit none
   private
   public :: disk_bytes, read_disk, write_disk, flush_disk, free_region, is_region_ready, random_bytes, open_disk, close_disk, &
-            open_layered_disk, room_on_disk, upload_disk, bucket_state, bucket_place
+            open_layered_disk, room_on_disk, upload_disk, bucket_state, disk_use, bucket_place
 
   type :: bucket_place                 ! names of objects begin with prefix, which ends with /. url: see s3_open
     character(len=:), allocatable :: url, name, region, key, secret, prefix
@@ -92,6 +93,17 @@ contains
     if (is_layered) waiting = bytes_to_upload()
     is_right = is_answering
   end subroutine bucket_state
+
+  subroutine disk_use(here, stored)    ! bytes that the file takes, and that objects hold. Both 0 without a bucket
+    integer(int64), intent(out) :: here, stored
+    here = 0
+    stored = 0
+    if (.not. is_layered) return
+    call hold()
+    here = blocks_held*block_bytes
+    stored = sum(region%uploaded)
+    call release()
+  end subroutine disk_use
 
   subroutine upload_disk(is_done)      ! returns when the objects hold everything written so far
     logical, intent(out) :: is_done
