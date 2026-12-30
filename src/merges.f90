@@ -3,13 +3,16 @@
 module merges
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, put_number, copy_part
-  use index_files, only: write_index_file, index_block
-  use sorted_runs, only: index_table, entry_size, file_size, is_less, blocks_of, words_of, head_size, most_entries, level_limit, &
-                         forget_memory, run_at, append_file, new_file, drop_first_file, take_head, read_head, filter_word, &
-                         filter_bits, first_block, entries_in, read_entries, entries_before, width, runs_in_level
+  use index_files, only: write_index_file, read_index_block, index_block, index_first
+  use sorted_runs, only: index_table, entry_size, file_size, is_less, run_entries, words_of, blocks_of, head_size, &
+                         most_entries, level_limit, forget_memory, run_at, append_file, new_file, drop_first_file, take_head, &
+                         read_head, filter_word, filter_bits, first_block, entries_in, read_entries, entries_before, width, &
+                         runs_in_level
   implicit none
   private
-  public :: flush_entries, merge_some
+  public :: flush_entries, merge_some, move_index_files, check_new_files, forget_new_files
+
+  integer(int64), parameter :: small_run = 1024      ! times 4 for each level: such a run stays
 
 contains
 
@@ -56,6 +59,7 @@ contains
     if (.not. is_done) return
     t%f(file)%entries = count
     t%f(file)%level = level
+    t%f(file)%is_new = .true.
     do i = 1, 3
       t%f(file)%last(i) = t%new_last(i)
     end do
@@ -131,7 +135,7 @@ contains
       n = 0
     end do
     t%runs(1) = t%runs(1) + 1
-    do level = 1, level_limit - 1
+    do level = 1, level_limit
       if (t%is_merging(level) .or. t%runs(level) >= width) t%credit(level) = t%credit(level) + t%count
     end do
     call forget_memory(t)
@@ -145,7 +149,7 @@ contains
     logical, intent(out) :: is_done
     integer :: level
     is_done = .true.
-    do level = 1, level_limit - 1
+    do level = 1, level_limit
       do while (is_done .and. (t%is_merging(level) .or. t%runs(level) >= width) .and. t%credit(level) > 0)
         call merge_step(t, level, is_done)
       end do
@@ -158,7 +162,7 @@ contains
     integer, intent(in) :: level
     logical, intent(out) :: is_done
     integer :: before
-    is_done = level < level_limit
+    is_done = .true.
     before = t%runs(level)
     do while (is_done .and. t%runs(level) == before)
       call merge_step(t, level, is_done)
@@ -313,31 +317,94 @@ contains
     end do
   end subroutine merge_step
 
-  recursive subroutine end_merge(t, level, is_done)  ! the new run becomes the newest of the next level
+  ! The new run becomes the newest of the next level. A small one stays as the oldest of its own, so that many small ones need no
+  ! levels
+  recursive subroutine end_merge(t, level, is_done)
     type(index_table), intent(inout) :: t
     integer, intent(in) :: level
     logical, intent(out) :: is_done
-    integer :: i, to
+    integer :: i, new, kept
     is_done = .true.
     do i = 1, width
       do while (t%r(run_at(level, i))%count > 0)
         call drop_first_file(t, run_at(level, i))
       end do
     end do
-    if (t%runs(level + 1) == 2*width) call finish_merge(t, level + 1, is_done)
-    if (.not. is_done) return
-    if (t%r(run_at(level, runs_in_level))%count > 0) then
-      to = run_at(level + 1, t%runs(level + 1) + 1)
-      t%r(to) = t%r(run_at(level, runs_in_level))
+    new = run_at(level, runs_in_level)
+    kept = 0
+    if (t%r(new)%count > 0 .and. (level == level_limit .or. run_entries(t, new) <= ishft(small_run, 2*level))) kept = 1
+    if (kept == 0 .and. t%r(new)%count > 0) then
+      if (t%runs(level + 1) == 2*width) call finish_merge(t, level + 1, is_done)
+      if (.not. is_done) return
       t%runs(level + 1) = t%runs(level + 1) + 1
+      t%r(run_at(level + 1, t%runs(level + 1))) = t%r(new)
     end if
-    t%r(run_at(level, runs_in_level))%count = 0
+    if (kept == 1) t%r(run_at(level, 1)) = t%r(new)
+    t%r(new)%count = 0
     do i = width + 1, 2*width
-      t%r(run_at(level, i - width)) = t%r(run_at(level, i))
+      t%r(run_at(level, i - width + kept)) = t%r(run_at(level, i))
       t%r(run_at(level, i))%count = 0
     end do
-    t%runs(level) = t%runs(level) - width
+    t%runs(level) = t%runs(level) - width + kept
     t%is_merging(level) = .false.
     if (t%runs(level) < width) t%credit(level) = 0
   end subroutine end_merge
+
+  ! ------ Whole files
+
+  subroutine read_file(t, n, is_done)  ! into content
+    type(index_table), intent(inout) :: t
+    integer, intent(in) :: n
+    logical, intent(out) :: is_done
+    integer :: b, at, bytes, length
+    length = file_size(t%f(n)%entries)
+    at = 0
+    b = 0
+    is_done = .true.
+    do while (is_done .and. at < length)
+      bytes = min(index_block, length - at)
+      if (b == 0) bytes = min(index_first, length)
+      call read_index_block(t%f(n)%address, length, b, t%content(at + 1:at + bytes), is_done)
+      at = at + bytes
+      b = b + 1
+    end do
+  end subroutine read_file
+
+  subroutine move_index_files(t, first, behind, is_done)         ! those at these addresses get another place
+    type(index_table), intent(inout) :: t
+    integer(int64), intent(in) :: first, behind
+    logical, intent(out) :: is_done
+    integer :: i, j, n
+    is_done = .true.
+    do i = 1, size(t%r)
+      do j = t%r(i)%first, t%r(i)%first + t%r(i)%count - 1
+        n = t%list(j)
+        if (t%f(n)%address < first .or. t%f(n)%address >= behind) cycle
+        call read_file(t, n, is_done)
+        if (is_done) call write_index_file(t%content(1:file_size(t%f(n)%entries)), t%f(n)%address, t%f(n)%hash, is_done)
+        if (.not. is_done) return
+        t%f(n)%is_new = .true.
+      end do
+    end do
+  end subroutine move_index_files
+
+  subroutine check_new_files(t, is_done)             ! by reading them
+    type(index_table), intent(inout) :: t
+    logical, intent(out) :: is_done
+    integer :: i, j
+    is_done = .true.
+    do i = 1, size(t%r)
+      do j = t%r(i)%first, t%r(i)%first + t%r(i)%count - 1
+        if (is_done .and. t%f(t%list(j))%is_new) call read_file(t, t%list(j), is_done)
+      end do
+    end do
+  end subroutine check_new_files
+
+  subroutine forget_new_files(t)
+    type(index_table), intent(inout) :: t
+    integer :: i
+    do i = 1, t%file_limit
+      t%f(i)%is_new = .false.
+    end do
+  end subroutine forget_new_files
 end module merges

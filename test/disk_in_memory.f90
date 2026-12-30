@@ -6,7 +6,7 @@ module store_disk
   private
   external :: put_byte
   public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, open_disk, cut_power, writes_left, &
-            damage_log, wipe, show_disk, random
+            damage_log, damaged_kind, wipe, show_disk, random
 
   integer, parameter :: sector = 512
   character(len=1), allocatable :: now(:), safe(:)   ! what a reader sees, what is there after a power cut
@@ -15,6 +15,7 @@ module store_disk
   integer :: dirty_count = 0
   integer(int64) :: state = 88172645463325252_int64
   integer :: writes_left = -1                        ! then the disk refuses everything. -1: never
+  integer :: damaged_kind = 0          ! the next envelope of this kind gets a wrong bit, and the disk does not tell
   integer, parameter :: place_limit = 20000
   integer :: places(place_limit), lengths(place_limit), writes = 0       ! for show_disk
   integer(int64) :: last_change = 0, change_before = 0
@@ -79,6 +80,10 @@ contains
       last_change = at
     end if
     call copy_part(bytes, 1, now, int(at) + 1, length)
+    if (damaged_kind > 0 .and. ichar(bytes(9)) == damaged_kind) then
+      now(int(at) + 200) = achar(ieor(ichar(now(int(at) + 200)), 1))
+      damaged_kind = 0
+    end if
     do s = int(at)/sector + 1, (int(at) + length)/sector
       if (is_dirty(s)) cycle
       is_dirty(s) = .true.

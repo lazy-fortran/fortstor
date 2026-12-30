@@ -1,0 +1,34 @@
+! Index files are envelopes
+module index_files
+  use, intrinsic :: iso_fortran_env, only: int64
+  use envelopes, only: kind_index, first_of_block
+  use regions, only: for_index
+  use blocks, only: read_part
+  use writing, only: write_envelope, trouble
+  implicit none
+  private
+  public :: index_block, index_first, write_index_file, read_index_block
+
+  integer, parameter :: index_block = 65520, index_first = 65392 ! content of a block, of the first one
+
+contains
+
+  subroutine write_index_file(content, address, hash, is_done)
+    character(len=1), intent(in) :: content(:)
+    integer(int64), intent(out) :: address
+    character(len=1), intent(inout) :: hash(:)
+    logical, intent(out) :: is_done
+    character(len=1) :: check(32)
+    address = -1
+    call write_envelope(for_index, kind_index, content, address, hash, check)
+    is_done = trouble == 0
+  end subroutine write_index_file
+
+  subroutine read_index_block(address, length, b, content, is_done)       ! block b, from 0. The file has length bytes of content
+    integer(int64), intent(in) :: address
+    integer, intent(in) :: length, b
+    character(len=1), intent(inout) :: content(:)
+    logical, intent(out) :: is_done
+    call read_part(address, length, kind_index, first_of_block(b), first_of_block(b) + size(content), content, is_done)
+  end subroutine read_index_block
+end module index_files

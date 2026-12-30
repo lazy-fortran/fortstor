@@ -4,7 +4,8 @@ program test_folders
   use, intrinsic :: iso_fortran_env, only: int64
   use store_disk, only: open_disk, random
   use byte_numbers, only: put_number, are_equal, copy_part
-  use values, only: put_value, value_hash
+  use writing, only: trouble
+  use values, only: put_value
   use maps, only: start_map, end_map
   use key_pages, only: memory_blocks
   use store, only: make_store
@@ -24,7 +25,7 @@ program test_folders
     password(mod(i, 4) + 1) = 'p'
   end do
   memory_blocks = 64
-  call open_disk(402653184)
+  call open_disk(536870912)
   call make_store(password, 4, recovery, 5_int64, is_done)
   call check(is_done, 'store')
   call check_paths()
@@ -118,7 +119,7 @@ contains
     integer, intent(in) :: s
     type(entry), intent(inout) :: e
     character(len=1) :: b(2000)
-    integer :: i, n
+    integer :: i
     e%is_there = s > 0
     if (s == 0) return
     e%mode = is_file + 420
@@ -132,9 +133,8 @@ contains
       if (e%is_small) e%small(i) = b(i)
     end do
     if (e%is_small) return
-    call put_value(b(1:int(e%length)), n)
-    call check(n > 0, 'content')
-    call value_hash(n, e%hash)
+    call put_value(b(1:int(e%length)), e%hash)
+    call check(trouble == 0, 'content')
   end subroutine make_file
 
   subroutine make_folder(hash, e)

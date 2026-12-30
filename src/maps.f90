@@ -3,7 +3,9 @@
 module maps
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, put_number, get_hash, copy_part
-  use values, only: put_value, find_value, value_size, read_value, mark_value, trouble
+  use writing, only: trouble
+  use values, only: put_value, value_size, read_value
+  use marks, only: mark_node
   implicit none
   private
   public :: start_map, add_to_map, end_map, open_map, next_in_map, removed, inline, hashed, key_limit, rest_limit, &
@@ -94,13 +96,12 @@ contains
   recursive subroutine end_node(l)
     integer, intent(in) :: l
     character(len=1) :: rest(40), hash(32)
-    integer :: at, n
+    integer :: at
     integer(int64) :: count
     at = (l - 1)*node_room
     call put_number(node, at + 1, int(l - 1, int64))
     call put_number(node, at + 9, int(entries(l), int64))
-    call get_hash(node(at + 1:at + length(l)), hash)
-    call put_value(node(at + 1:at + length(l)), n)
+    call put_value(node(at + 1:at + length(l)), hash)
     call copy_part(hash, 1, rest, 1, 32)
     call copy_part(hash, 1, node_hash, 32*l - 31, 32)
     call put_number(rest, 33, leaves(l))
@@ -139,20 +140,18 @@ contains
   subroutine go_down(hash, is_done)
     character(len=1), intent(in) :: hash(:)
     logical, intent(out) :: is_done
-    integer :: n, base
+    integer :: base
     integer(int64) :: count
     is_done = depth < level_limit
-    n = find_value(hash)
-    if (n == 0) is_done = .false.
     if (.not. is_done) return
-    call mark_value(n)                 ! for cleaning.f90
-    count = value_size(n)
+    call mark_node(hash)               ! for cleaning.f90
+    count = value_size(hash)
     is_done = count >= 16 .and. count <= node_room
     if (.not. is_done) return
     base = depth*node_room
     depth = depth + 1
     open_length(depth) = int(count)
-    call read_value(n, 0_int64, open_node(base + 1:base + open_length(depth)), is_done)
+    call read_value(hash, 0_int64, open_node(base + 1:base + open_length(depth)), is_done)
     open_at(depth) = 16
     if (is_done) open_left(depth) = int(number_at(open_node, base + 9))
   end subroutine go_down

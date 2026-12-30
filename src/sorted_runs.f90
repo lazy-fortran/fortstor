@@ -6,10 +6,11 @@ module sorted_runs
   use index_files, only: read_index_block, index_block, index_first
   implicit none
   private
-  public :: index_table, make_index_table, clear_index_table, add_entry, find_entry, is_index_full, save_index_table, &
-            load_index_table, saved_size, entry_count, file_size, entry_size
+  public :: index_table, make_index_table, change_memory, double_memory, clear_index_table, add_entry, find_entry, is_index_full, &
+            save_index_table, load_index_table, saved_size, entry_count, file_size, entry_size, index_places
   ! For merges
-  public :: is_less, blocks_of, words_of, head_size, most_entries, forget_memory, run_at, append_file, new_file, drop_first_file, &
+  public :: is_less, run_entries, blocks_of, words_of, head_size, most_entries, forget_memory, &
+            run_at, append_file, new_file, drop_first_file, &
             take_head, read_head, filter_word, filter_bits, first_block, entries_in, read_entries, entries_before, level_limit, &
             width, runs_in_level
 
@@ -25,6 +26,7 @@ module sorted_runs
     integer :: fences                  ! place in fence behind which its own ones begin, -1: not read yet
     integer :: slot                    ! of its filter, 0: none
     integer :: next                    ! free one
+    logical :: is_new                  ! written since the last forget_new_files
   end type index_file
 
   type :: run
@@ -119,25 +121,32 @@ contains
     type(index_table), intent(inout) :: t
     integer, intent(in) :: memory_limit              ! entries
     integer, intent(in) :: blocks_in_file, file_limit, filter_slots
-    integer :: slots
-    t%memory_limit = memory_limit
     t%blocks_in_file = blocks_in_file
     t%file_limit = file_limit
     t%filter_slots = filter_slots
     t%filter_words = words_of(most_entries(t))
+    allocate (t%f(file_limit), t%list(2*file_limit + 64), t%fence(file_limit*blocks_in_file))
+    allocate (t%filter(filter_slots*t%filter_words), t%owner(filter_slots))
+    allocate (t%block((width + 1)*index_block))
+    t%entries_at = head_size(most_entries(t))
+    allocate (t%content(t%entries_at + most_entries(t)*entry_size))
+    call change_memory(t, memory_limit)
+    call clear_index_table(t)
+  end subroutine make_index_table
+
+  subroutine change_memory(t, memory_limit)          ! what stood there is lost
+    type(index_table), intent(inout) :: t
+    integer, intent(in) :: memory_limit
+    integer :: slots
+    if (allocated(t%h)) deallocate (t%h, t%value, t%chain, t%slot, t%order, t%other)
+    t%memory_limit = memory_limit
     slots = 1
     do while (slots < memory_limit)
       slots = 2*slots
     end do
     allocate (t%h(3*memory_limit), t%value(2*memory_limit), t%chain(memory_limit), t%slot(slots))
     allocate (t%order(memory_limit), t%other(memory_limit))
-    allocate (t%f(file_limit), t%list(2*file_limit + 64), t%fence(file_limit*blocks_in_file))
-    allocate (t%filter(filter_slots*t%filter_words), t%owner(filter_slots))
-    allocate (t%block((width + 1)*index_block))
-    t%entries_at = head_size(most_entries(t))
-    allocate (t%content(t%entries_at + most_entries(t)*entry_size))
-    call clear_index_table(t)
-  end subroutine make_index_table
+  end subroutine change_memory
 
   subroutine clear_index_table(t)
     type(index_table), intent(inout) :: t
@@ -173,17 +182,39 @@ contains
     end do
   end subroutine forget_memory
 
+  function run_entries(t, n) result(r)
+    type(index_table), intent(in) :: t
+    integer, intent(in) :: n
+    integer(int64) :: r
+    integer :: j
+    r = 0
+    do j = t%r(n)%first, t%r(n)%first + t%r(n)%count - 1
+      r = r + t%f(t%list(j))%entries
+    end do
+  end function run_entries
+
   function entry_count(t) result(r)    ! also older ones that a newer one replaces
     type(index_table), intent(in) :: t
     integer(int64) :: r
-    integer :: i, j
+    integer :: i
     r = t%count
     do i = 1, size(t%r)
-      do j = t%r(i)%first, t%r(i)%first + t%r(i)%count - 1
-        r = r + t%f(t%list(j))%entries
-      end do
+      r = r + run_entries(t, i)
     end do
   end function entry_count
+
+  subroutine index_places(t, address, count)         ! addresses of all files, behind the first count ones that stand there already
+    type(index_table), intent(in) :: t
+    integer(int64), intent(inout) :: address(:)
+    integer, intent(inout) :: count
+    integer :: i, j
+    do i = 1, size(t%r)
+      do j = t%r(i)%first, t%r(i)%first + t%r(i)%count - 1
+        count = count + 1
+        address(count) = t%f(t%list(j))%address
+      end do
+    end do
+  end subroutine index_places
 
   ! ------ Entries in memory
 
@@ -229,6 +260,25 @@ contains
     t%value(2*n - 1) = a
     t%value(2*n) = b
   end subroutine add_entry
+
+  subroutine double_memory(t)          ! for whoever must not write
+    type(index_table), intent(inout) :: t
+    integer(int64), allocatable :: h(:), value(:)
+    integer :: i, count
+    count = t%count
+    allocate (h(3*count), value(2*count))
+    do i = 1, 3*count
+      h(i) = t%h(i)
+    end do
+    do i = 1, 2*count
+      value(i) = t%value(i)
+    end do
+    call change_memory(t, 2*t%memory_limit)
+    call forget_memory(t)
+    do i = 1, count
+      call add_entry(t, h(3*i - 2), h(3*i - 1), h(3*i), value(2*i - 1), value(2*i))
+    end do
+  end subroutine double_memory
 
   ! ------ Files of a run
 
@@ -289,6 +339,7 @@ contains
     t%free_file = t%f(n)%next
     t%f(n)%slot = 0
     t%f(n)%fences = -1
+    t%f(n)%is_new = .false.
   end subroutine new_file
 
   subroutine drop_first_file(t, n)     ! of run n

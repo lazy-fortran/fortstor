@@ -1,22 +1,26 @@
 ! Keeps the state that a store should have beside it and compares, also after power cuts at random places.
 program test_store
   use, intrinsic :: iso_fortran_env, only: int64
-  use store_disk, only: open_disk, cut_power, writes_left, random, damage_log, wipe
+  use store_disk, only: open_disk, cut_power, writes_left, random, damage_log, damaged_kind, wipe
   use processor_ffi, only: can_seal
-  use byte_numbers, only: put_number, copy_part, are_equal
-  use values, only: put_value, start_value, add_to_value, end_value, read_value, value_size, value_hash, find_value, v, &
-                    kind_pieces, keep_value, value_count
+  use byte_numbers, only: put_number, copy_part, are_equal, get_hash
+  use writing, only: trouble, write_envelope, change_number
+  use packs, only: p, pack_count
+  use values, only: put_value, start_value, add_to_value, end_value, read_value, value_size, value_place, find_value, has_value, &
+                    kind_pieces, open_pack_table
   use maps, only: start_map, add_to_map, end_map, open_map, next_in_map, inline, hashed, key_limit, rest_limit
   use key_pages, only: by_password, by_recovery, by_key, make_recovery_key, memory_blocks
-  use packs, only: domain_key
-  use store, only: make_store, open_store, set_name, remove_name, find_name, name_at, commit, sum_up, change_number, names_value, &
-                   names_folder, index_entries, recover_store
-  use cleaning, only: start_cleaning, clean, new_number, restart
-  use regions, only: free_regions, room_left
+  use envelopes, only: kind_pack, kind_index
+  use blocks, only: domain_key, read_part
+  use names, only: set_name, remove_name, find_name, name_at, names_value, names_map, names_folder
+  use store, only: make_store, open_store, commit, sum_up
+  use recovery, only: recover_store
+  use cleaning, only: clean, restart
+  use regions, only: free_regions, room_left, region_size, take_region, continue_behind, for_packs, for_index
   use checks, only: check, note
   implicit none
   integer, parameter :: names = 12
-  character(len=1) :: password(9), recovery(32), key(32)
+  character(len=1) :: password(9), recovery(32), key(32), no_hash(1)
   character(len=9), parameter :: word = 'open says'
   integer :: seed(names), proposed(names)            ! 0: the name does not exist. The content follows from the seed
   integer(int64) :: time = 1000
@@ -29,12 +33,12 @@ program test_store
   do i = 1, 1048576
     waste_bytes(i) = achar(0)
   end do
-  call open_disk(536870912)                          ! 8 regions
+  no_hash(1) = ' '
+  call open_disk(671088640)                          ! 10 regions
   do i = 1, 9
     password(i) = word(i:i)
   end do
   memory_blocks = 64
-  index_entries = 1000
   call make_recovery_key(recovery)
   call make_store(password, 9, recovery, time, is_done)
   call check(is_done, 'a new store')
@@ -72,6 +76,13 @@ program test_store
   if (can_seal() == 1) call check(freed > 5, 'cleaning freed regions several times')
   if (can_seal() == 1) call clean_folders()
   call note('  folders after cleaning')
+  if (can_seal() == 1) call add_many()
+  call note('  more values than the log may tell')
+  call write_twice()
+  call lose_start()
+  call note('  without the newer start record')
+  if (can_seal() == 1) call fail_quietly()
+  call note('  a disk that writes something wrong')
   call recover()
   call note('  without start records')
   call fill_log()
@@ -103,9 +114,10 @@ contains
     end do
   end subroutine make_content
 
-  subroutine put(s, n)
+  subroutine put(s, hash, is_done)
     integer, intent(in) :: s
-    integer, intent(out) :: n
+    character(len=1), intent(inout) :: hash(:)
+    logical, intent(out) :: is_done
     integer :: length, done, now
     length = length_of(s)
     call make_content(s, 0, length)
@@ -116,7 +128,7 @@ contains
       call add_to_value(b(done + 1:done + now))
       done = done + now
     end do
-    call end_value(n)
+    call end_value(hash, is_done)
   end subroutine put
 
   subroutine give_text(n, text)
@@ -138,11 +150,11 @@ contains
       call check((n > 0) .eqv. (seed(i) > 0), what)
       if (n == 0) cycle
       call name_at(n, found, length, kind, hash, at)
-      n = find_value(hash)
-      call check(n > 0 .and. kind == names_value, what)
+      call check(has_value(hash), what)
+      call check(kind == names_value, what)
       length = length_of(seed(i))
-      call check(value_size(n) == length, what)
-      call read_value(n, 0_int64, c(1:length), is_done)
+      call check(value_size(hash) == length, what)
+      call read_value(hash, 0_int64, c(1:length), is_done)
       call check(is_done, what)
       call make_content(seed(i), 0, length)
       if (length > 0) call check(are_equal(b(1:length), c(1:length)), what)
@@ -162,7 +174,8 @@ contains
   end subroutine open_again
 
   subroutine propose()                 ! some names at once
-    integer :: i, n, count
+    integer :: i, count
+    logical :: is_done
     character(len=1) :: text(2), hash(32)
     do i = 1, names
       proposed(i) = seed(i)
@@ -174,9 +187,8 @@ contains
       if (proposed(i) == 0) then
         call remove_name(text)
       else
-        call put(proposed(i), n)
-        if (n == 0) return
-        call value_hash(n, hash)
+        call put(proposed(i), hash, is_done)
+        if (.not. is_done) return
         call set_name(text, names_value, hash)
       end if
     end do
@@ -232,24 +244,25 @@ contains
 
   subroutine waste(count)              ! values of 1 MiB that no name leads to
     integer, intent(in) :: count
-    integer :: i, n
+    integer :: i
+    character(len=1) :: hash(32)
     do i = 1, count
       wasted = wasted + 1
       call put_number(waste_bytes, 1, wasted)
-      call put_value(waste_bytes, n)
-      call check(n > 0, 'room for waste')
+      call put_value(waste_bytes, hash)
+      call check(trouble == 0, 'room for waste')
     end do
   end subroutine waste
 
   subroutine clean_up(is_cut)          ! sometimes the power goes away meanwhile
     logical, intent(in) :: is_cut
     logical :: is_done
-    integer :: before
+    integer :: before, i, count, at
+    integer(int64) :: written
     before = free_regions
     if (is_cut) writes_left = 1 + random(12)
-    call start_cleaning()
     time = time + 1
-    call clean(time, is_done)
+    call clean(no_hash, 0, time, is_done)
     call check(is_done .or. writes_left == 0, 'cleaning')
     if (is_done) call check(free_regions >= before .and. room_left() > 80000000, 'cleaning frees regions')
     if (is_done .and. free_regions > before) freed = freed + 1
@@ -259,13 +272,21 @@ contains
     end if
     writes_left = -1
     call compare('content after cleaning')
+    if (.not. is_done) return
+    before = free_regions
+    call open_again(by_password)
+    call check(free_regions == before, 'the same regions are free after opening')
+    do i = 1, pack_count               ! none that was dropped
+      if (p(i)%address > 0) call open_pack_table(i, count, at, written, is_done)
+      call check(is_done, 'each pack of the table is there')
+    end do
   end subroutine clean_up
 
   ! A program that has only seen the main folder keeps that one. What lies below it stays as well
   subroutine clean_folders()
     integer, parameter :: length = 5000
-    character(len=1) :: text(2), hash(32), small(8)
-    integer :: n, round, before, i, dropped
+    character(len=1) :: text(2), hash(32), small(8), small_hash(32)
+    integer :: round, i, dropped
     logical :: is_done
     text(1) = 'f'
     text(2) = 's'
@@ -273,8 +294,7 @@ contains
     call leave_room()
     call waste(60)
     call make_content(77, 0, length)
-    call put_value(b(1:length), n)
-    call value_hash(n, hash)
+    call put_value(b(1:length), hash)
     call put_folder(32768, length, hash)
     call put_folder(16384, 0, hash)
     call put_folder(16384, 0, hash)
@@ -284,25 +304,25 @@ contains
     do round = 1, 3
       call leave_room()
       call waste(60)
-      do i = 1, 3000                   ! more than one index file, and nothing in it stays
+      do i = 1, 3000                   ! nothing leads to them
         call put_number(small, 1, 10000*round + i + 0_int64)
-        call put_value(small, n)
+        call put_value(small, small_hash)
       end do
-      before = value_count
-      call start_cleaning()
-      n = find_value(hash)
-      call keep_value(n, is_done)
       time = time + 1
-      call clean(time, is_done)
+      call clean(hash, 1, time, is_done)
       call check(is_done, 'cleaning with folders')
-      dropped = max(dropped, before - value_count)   ! not each time: what stands in the region being written stays
-      call check(new_number(n) == find_value(hash), 'the new number of a value that is kept')
+      do i = 1, 10000*round + 3000     ! not each time: what stands in the region being written stays
+        call put_number(small, 1, i + 0_int64)
+        call get_hash(small, small_hash)
+        if (i <= 10000 .or. mod(i, 10000) > 3000 .or. mod(i, 10000) == 0) cycle
+        if (.not. has_value(small_hash)) dropped = dropped + 1
+      end do
       call compare_folder(hash)
       call compare('content after cleaning with folders')
       call open_again(by_password)
       call compare_folder(hash)
     end do
-    call check(dropped > 50, 'the numbers of dropped values are free again')
+    call check(dropped >= 3000, 'the index forgets dropped values')
     call remove_name(text)
     time = time + 1
     call commit(time, is_done)
@@ -336,7 +356,7 @@ contains
       call check(is_done .and. kind == hashed, 'a folder below the main one')
       call copy_part(rest, 25, next, 1, 32)
     end do
-    call read_value(find_value(next), 0_int64, c(1:5000), is_done)
+    call read_value(next, 0_int64, c(1:5000), is_done)
     call make_content(77, 0, 5000)
     call check(is_done .and. are_equal(b(1:5000), c(1:5000)), 'a file below the main folder')
   end subroutine compare_folder
@@ -353,6 +373,147 @@ contains
     call open_store(by_password, password, 9, is_right, is_done)
     call check(is_right .and. .not. is_done, 'a damaged log is noticed')
   end subroutine lose_change
+
+  ! A map that leads to so many values that a start record tells the change instead of the log. The marks of cleaning go to the disk
+  subroutine add_many()
+    integer, parameter :: count = 300000
+    character(len=1) :: key(key_limit), text(2), bytes(8), hash(32), root(32)
+    integer :: i, turn
+    logical :: is_done
+    text(1) = 'm'
+    text(2) = 'm'
+    do turn = 1, 2                     ! the first time the power goes away before the change is confirmed
+      call leave_room()
+      call start_map()
+      do i = 1, count
+        call put_number(bytes, 1, 1000000000_int64*turn + i)
+        call put_value(bytes, hash)
+        call make_key(i, key)
+        call add_to_map(key(1:7), hashed, hash)
+      end do
+      call end_map(root, is_done)
+      call check(is_done, 'a map with many values')
+      call set_name(text, names_map, root)
+      if (turn == 1) writes_left = 3 + random(4)
+      time = time + 1
+      call commit(time, is_done)
+      call check(is_done .eqv. turn == 2, 'a change with many values')
+      call cut_power(50)
+      call open_again(by_password)
+      call check((find_name(text) > 0) .eqv. turn == 2, 'a large change is there or not')
+      if (turn == 1) cycle
+      call wipe(int(random(2)*region_size), 4096)
+      call open_again(by_password)
+      call check(find_name(text) > 0, 'a large change without one of the start records')
+    end do
+    call clean_up(.false.)
+    call open_again(by_password)
+    call compare_many(root, count)
+    call leave_room()
+    call wipe(0, 4096)
+    call wipe(67108864, 4096)
+    call recover_store(by_password, password, 9, is_right, is_done)
+    call check(is_right .and. is_done, 'recovery with many values')
+    call restart(time, is_done)
+    call check(is_done, 'the store goes on with many values')
+    call open_again(by_password)
+    call compare_many(root, count)
+    call remove_name(text)
+    time = time + 1
+    call commit(time, is_done)
+    call check(is_done, 'many values go')
+  end subroutine add_many
+
+  subroutine compare_many(root, count)
+    character(len=1), intent(in) :: root(:)
+    integer, intent(in) :: count
+    character(len=1) :: key(key_limit), rest(rest_limit), bytes(8), wanted(8)
+    integer :: i, length, kind, rest_length
+    logical :: is_done
+    call open_map(root, is_done)
+    do i = 1, count
+      if (is_done) call next_in_map(key, length, kind, rest, rest_length, is_done)
+      call check(is_done .and. kind == hashed, 'an entry of many')
+      if (mod(i, 7) /= 0) cycle
+      call read_value(rest(1:32), 0_int64, bytes, is_done)
+      call put_number(wanted, 1, 2000000000_int64 + i)
+      call check(is_done .and. are_equal(bytes, wanted), 'one of many values')
+    end do
+  end subroutine compare_many
+
+  subroutine write_twice()             ! at the same place, after what stood there was read
+    character(len=1) :: hash(32), check_bytes(32)
+    integer(int64) :: address
+    integer :: turn
+    logical :: is_done
+    call leave_room()
+    call take_region(address)
+    do turn = 1, 2
+      call make_content(turn, 0, 100000)
+      call write_envelope(for_packs, kind_pack, b(1:100000), address, hash, check_bytes)
+      call read_part(address, 100000, kind_pack, 0, 100000, c(1:100000), is_done)
+      call check(is_done, 'an envelope at a place that is used again')
+      call check(are_equal(b(1:100000), c(1:100000)), 'the new bytes at a place that is used again')
+    end do
+  end subroutine write_twice
+
+  ! What only the older start record needs stays until there are two newer ones. Here each one gets a region of its own
+  subroutine lose_start()
+    integer :: turn, rounds, before, i
+    logical :: is_done
+    rounds = 2
+    if (can_seal() == 1) rounds = 8
+    do turn = 1, rounds
+      call leave_room()
+      do i = 1, 3
+        call change_names()
+        call continue_behind(for_index, 0_int64)
+        call sum_up(time, is_done)
+        call check(is_done, 'start record in a new region')
+      end do
+      if (mod(turn, 4) < 2) then       ! opening tells what the older one needs as well
+        call open_again(by_password)
+        if (can_seal() == 1) call waste(80)
+      end if
+      call change_names()
+      call wipe(int(mod(turn, 2)*region_size), 4096)
+      call open_again(by_password)
+      call sum_up(time, is_done)       ! both are there again
+      call change_names()
+      call sum_up(time, is_done)
+      call check(is_done, 'two new start records')
+    end do
+    call leave_room()
+    do i = 1, 4                        ! the first region has an index file and little else. Then no start record is there any more
+      if (i <= 2) call continue_behind(for_index, 0_int64)
+      if (i <= 2) call waste(1)
+      call sum_up(time, is_done)
+      call check(is_done, 'start record after start record')
+    end do
+    before = free_regions
+    call clean_up(.false.)
+    call check(free_regions > before, 'cleaning moves index files')
+  end subroutine lose_start
+
+  subroutine fail_quietly()            ! cleaning notices before the state before it is lost
+    integer :: turn, i
+    logical :: is_done
+    do turn = 1, 3
+      call leave_room()
+      call waste(100)
+      do i = 1, 3
+        call change_names()
+      end do
+      call sum_up(time, is_done)
+      call check(is_done, 'start record')
+      damaged_kind = kind_index
+      call clean(no_hash, 0, time, is_done)
+      call check(.not. is_done .or. damaged_kind > 0, 'cleaning notices what the disk did wrong')
+      damaged_kind = 0
+      call open_again(by_password)
+      call clean_up(.false.)           ! which reads all
+    end do
+  end subroutine fail_quietly
 
   ! Both start records are gone, and with them the way to all index files
   subroutine recover()
@@ -383,7 +544,7 @@ contains
   subroutine fill_log()
     integer, parameter :: count = 60, length = 300000
     character(len=1) :: text(2), hash(32), found(100)
-    integer :: i, n, turn, found_length, kind
+    integer :: i, turn, found_length, kind
     integer(int64) :: at
     logical :: is_done
     call leave_room()
@@ -392,8 +553,7 @@ contains
     do turn = 1, 2                     ! the second time behind what the first opening left
       do i = 1, count
         call make_content(200000*turn + i, 0, length)
-        call put_value(b(1:length), n)
-        call value_hash(n, hash)
+        call put_value(b(1:length), hash)
         text(2) = achar(32 + i)
         call set_name(text, names_value, hash)
         time = time + 1
@@ -404,7 +564,7 @@ contains
       do i = 1, count
         text(2) = achar(32 + i)
         call name_at(find_name(text), found, found_length, kind, hash, at)
-        call read_value(find_value(hash), 0_int64, c(1:length), is_done)
+        call read_value(hash, 0_int64, c(1:length), is_done)
         call check(is_done, 'a value of many small changes')
         call make_content(200000*turn + i, 0, length)
         call check(are_equal(b(1:length), c(1:length)), 'bytes of many small changes')
@@ -419,12 +579,10 @@ contains
 
   subroutine reorder()                 ! the change reaches the disk and the pack before it does not, if nobody makes the disk wait
     logical :: is_done
-    integer :: n
     character(len=1) :: text(2), hash(32)
     call sum_up(time, is_done)
     call make_content(1, 0, 800000)
-    call put_value(b(1:800000), n)
-    call value_hash(n, hash)
+    call put_value(b(1:800000), hash)
     text(1) = 'x'
     text(2) = 'x'
     call set_name(text, names_value, hash)
@@ -444,25 +602,28 @@ contains
   end function is_different
 
   subroutine compare_large()           ! parts of a value of several pieces
-    integer :: n, i, at, length
+    integer :: i, at, length
     integer(int64) :: total
     logical :: is_done
+    character(len=1) :: hash(32)
+    type(value_place) :: place
     call make_content(4711, 0, 5000000)
     call start_value(5000000_int64)
     call add_to_value(b(1:5000000))
-    call end_value(n)
-    call check(n > 0, 'a large value')
-    total = value_size(n)
+    call end_value(hash, is_done)
+    call check(is_done, 'a large value')
+    total = value_size(hash)
     call check(total == 5000000, 'size of a large value')
-    call check(v(n)%kind == kind_pieces, 'a large value has pieces')
+    call find_value(hash, place, is_done)
+    call check(is_done .and. place%kind == kind_pieces, 'a large value has pieces')
     do i = 1, 40
       at = random(5000000)
       length = min(1 + random(300000), 5000000 - at)
-      call read_value(n, int(at, int64), c(1:length), is_done)
+      call read_value(hash, int(at, int64), c(1:length), is_done)
       call check(is_done, 'part of a large value')
       call check(are_equal(c(1:length), b(at + 1:at + length)), 'bytes of a large value')
     end do
-    call read_value(n, 4999999_int64, c(1:2), is_done)
+    call read_value(hash, 4999999_int64, c(1:2), is_done)
     call check(.not. is_done, 'nothing is behind the end')
   end subroutine compare_large
 
