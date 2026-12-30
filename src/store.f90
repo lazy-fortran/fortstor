@@ -7,17 +7,17 @@ module store
   use byte_numbers, only: number_at, put_number, copy_part, clear_part, are_equal
   use envelopes, only: envelope, stored_size, unit, largest_content, kind_change, kind_start, kind_list, kind_packs
   use regions, only: region_size, region_count, open_regions, take_all_regions, clear_marks, mark_region, take_region, &
-                     take_place, continue_behind, next_place, for_packs, for_index
+                     take_place, continue_behind, next_place, for_packs, for_index, for_nodes
   use blocks, only: open_blocks, set_domain_key, read_envelope
   use writing, only: trouble, trouble_disk, trouble_full, trouble_damage, open_writing, write_envelope, wait_for_disk, &
                      change_number
   use packs, only: p, pack_count, open_packs, add_pack, pack_sizes, page_limit, page_count, page_address, page_entry, &
-                   write_pages, read_page, put_pages
+                   goal_of, write_pages, read_page, put_pages
   use sorted_runs, only: index_places, saved_size, save_index_table, load_index_table, file_size, most_entries
   use merges, only: flush_entries, check_new_files, forget_new_files
-  use values, only: open_values, forget_values, put_value, put_record, kind_pieces, write_pack, add_pack_values, waiting, &
-                    waiting_count, logged_waiting, content, largest_pack, values_index, is_large, may_write, logged_limit, &
-                    new_packs, new_pack
+  use values, only: open_values, forget_values, put_value, put_node, put_record, kind_pieces, write_pack, add_pack_values, &
+                    waiting, waiting_count, logged_waiting, content, largest_pack, values_index, is_large, may_write, &
+                    logged_limit, new_packs, new_pack
   use marks, only: marks_index, is_marking, end_marks
   use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, next_in_map, inline, entry_size, put_map_entry
   use names, only: name, name_count, name_length, enter_name, forget_removed
@@ -26,11 +26,12 @@ module store
   private
   public :: make_store, open_store, commit, sum_up, renew, take_memory
   ! For recovery.f90
-  public :: change, page, item_value, item_list, item_name, put_logged, take_name, read_names, start_again
+  public :: change, page, item_value, item_node, item_list, item_name, put_logged, take_name, read_names, start_again
 
-  integer, parameter :: item_value = 1, item_pack = 2, item_name = 4, item_goes_on = 5, item_list = 6
+  integer, parameter :: item_value = 1, item_pack = 2, item_name = 4, item_goes_on = 5, item_list = 6, &
+                        item_node = 7
   integer, parameter :: change_room = 1048576, inline_room = 524288                  ! more goes into packs
-  integer, parameter :: start_size = 152
+  integer, parameter :: start_size = 160
   integer(int64), parameter :: log_part = 33554432_int64         ! a start record follows when the log has so many bytes
 
   character(len=1) :: last_check(32)   ! key check of the last change
@@ -124,7 +125,7 @@ contains
 
   subroutine log_change(time)
     integer(int64), intent(in) :: time
-    integer :: i, n, at
+    integer :: i, n, at, kind
     character(len=1) :: rest(40)
     if (new_packs > 0) call wait_for_disk()          ! what a change relies on is there before it
     if (trouble /= 0) return
@@ -144,7 +145,9 @@ contains
         call add_item(item_list, 32 + waiting(i)%size)
       else
         call copy_part(content, waiting(i)%position + 1, change, at + 1, waiting(i)%size)
-        call add_item(item_value, waiting(i)%size)
+        kind = item_value
+        if (waiting(i)%is_node) kind = item_node
+        call add_item(kind, waiting(i)%size)
       end if
     end do
     do i = 1, name_count
@@ -247,6 +250,7 @@ contains
     call put_number(page, 105, int(length, int64))
     call copy_part(list_hash, 1, page, 113, 32)
     call put_number(page, 145, start_number)
+    call put_number(page, 153, next_place(for_nodes))
     call write_envelope(for_index, kind_start, page(1:start_size), place, hash, check)
     place = (new - 1)*region_size
     call write_envelope(for_index, kind_start, page(1:start_size), place, hash, check)
@@ -363,7 +367,7 @@ contains
     is_done = kind == without_key .or. kind == by_password .and. length > 0
     if (.not. is_done) return
     call take_memory()
-    is_done = region_count >= 7
+    is_done = region_count >= 9
     if (.not. is_done) return
     call clear_part(page, 1, unit)
     call write_disk(0_int64, page, is_done)          ! no old start record may count
@@ -427,6 +431,7 @@ contains
     log_at = number_at(page, 73)
     call continue_behind(for_packs, number_at(page, 81))
     call continue_behind(for_index, number_at(page, 89))
+    call continue_behind(for_nodes, number_at(page, 153))
     call read_pages(is_done)
     name_count = 0
     if (is_done) call read_names(root, is_done)
@@ -530,7 +535,7 @@ contains
       if (.not. is_done) return
       at = at + 16
       select case (kind)
-      case (item_value, item_list)
+      case (item_value, item_node, item_list)
         call put_logged(kind, at, length, is_done)
       case (item_pack)
         call take_pack(at, is_done)
@@ -552,6 +557,7 @@ contains
     logical, intent(out) :: is_done
     character(len=1) :: hash(32)
     if (kind == item_value) call put_value(change(at + 1:at + length), hash)
+    if (kind == item_node) call put_node(change(at + 1:at + length), hash)
     if (kind == item_list .and. length > 32) call put_record(kind_pieces, change(at + 33:at + length), change(at + 1:at + 32))
     is_done = trouble == 0
   end subroutine put_logged
@@ -564,11 +570,11 @@ contains
     address = number_at(change, at + 33)
     length = iand(number_at(change, at + 41), 4294967295_int64)
     records = ishft(number_at(change, at + 41), -32)
-    is_done = length >= 8 .and. length <= largest_content .and. records <= largest_content
+    is_done = length >= 8 .and. length <= largest_content .and. iand(records, 1073741823_int64) <= largest_content
     if (.not. is_done) return
-    call continue_behind(for_packs, address + stored_size(int(length)))
-    call add_pack(address, int(length), int(records), change(at + 1:at + 32), n)
+    call add_pack(address, int(length), records, change(at + 1:at + 32), n)
     is_done = n > 0
+    if (is_done) call continue_behind(goal_of(p(n)%holds_nodes), address + stored_size(int(length)))
     if (is_done) call add_pack_values(n, is_done)
     call forget_values()               ! as when it was written: all that waited stand in it
   end subroutine take_pack

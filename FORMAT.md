@@ -97,7 +97,9 @@ The hash of the whole value is computed when it is stored and compared again whe
 
 ## Pack
 
-The content of a pack are frames one after another, then the table, the number of the last change before the pack, the number of bytes in the records of all frames and the number of entries.
+A pack holds either values or nodes of maps and lists of layers. These die much sooner than values, and with packs of their own whole packs become free.
+
+The content of a pack are frames one after another, then the table, the number of the last change before the pack, the number of bytes in the records of all frames and the number of entries. The number of bytes is larger by 2^30 if they are nodes, here and wherever the size of the records is told.
 
 **Frame.** It starts at a multiple of 8 with the size of its records and the size they have in the pack, 4 bytes each. If both are equal, the records follow as they are, otherwise as one frame of Zstandard
 ([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)). The records stand one after another, each starting at a multiple of 8. A frame ends with the record that reaches 32 KiB, so small values are compressed together and a reader needs only one frame for each.
@@ -210,11 +212,12 @@ The items follow, each starting at a multiple of 8 with its kind and the size of
 | Kind | Rest |
 |---|---|
 | 1 value | the bytes. Small values need no pack at first |
-| 2 pack is there | hash of the pack, its address, size of its content (4 bytes), size of its records (4 bytes). All values of the changes before that are in no pack are in this one |
+| 2 pack is there | hash of the pack, its address, size of its content (4 bytes), size of its records (4 bytes). All values of the changes before that are in no pack are in those that this change names |
 | 3 pack is gone | hash of the pack |
 | 4 name | one entry in the form of a map. Inline: kind of what it names (8 bytes: 1 value, 2 map, 3 [folder](#folder), 4 [layers](#map)) and hash. `removed`: nothing follows the key |
 | 5 the log goes on | [address](#bare-disk) of the next change, only on a bare disk |
 | 6 list | hash of a value and its list of pieces |
+| 7 node | the bytes, as of a value |
 
 A change is valid if all its tags are right, its number follows and it names the change before. It takes effect as a whole.
 
@@ -228,11 +231,12 @@ There are two start records of at most 4096 bytes. A new one is written to one p
 | 8-39 | key check of this change |
 | 40-71 | root of the map of names |
 | 72-79 | address of the next change, 0 for files |
-| 80-95 | end of the last pack and of the last other envelope, 0 for files |
+| 80-95 | end of the last pack with values and of the last other envelope, 0 for files |
 | 96-103 | address of the [list](#index) |
 | 104-111 | size of its content |
 | 112-143 | hash of the list |
 | 144-151 | number of the start record, the same at both places |
+| 152-159 | end of the last pack with nodes, 0 for files |
 
 The state is this one and the later changes in the log. If the numbers at the two places differ, one was lost. Then the next change writes both again, because it may rely on packs that only the newer one names.
 The map of names has the entries of the changes with kind 4, each followed by number and time of the change.

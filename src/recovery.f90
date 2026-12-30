@@ -13,7 +13,7 @@ module recovery
                     bytes_waiting, waiting_count, waiting, pack_room
   use names, only: name_count, count_of
   use key_pages, only: open_keys
-  use store, only: take_memory, change, page, item_value, item_list, item_name, put_logged, take_name, read_names, &
+  use store, only: take_memory, change, page, item_value, item_node, item_list, item_name, put_logged, take_name, read_names, &
                    start_again, renew
   implicit none
   private
@@ -105,7 +105,7 @@ contains
     call read_header(at, kind_pack, e, is_there)
     if (is_there) call hash_envelope(at, e%size, hash, is_there)
     n = 0
-    if (is_there) call add_pack(at, e%size, 0, hash, n)
+    if (is_there) call add_pack(at, e%size, 0_int64, hash, n)
     if (n == 0) return
     call open_pack_table(n, count, at_entry, before, is_there)
     if (is_there) length = stored_size(e%size)
@@ -175,7 +175,7 @@ contains
       length = int(number_at(change, at + 9))
       at = at + 16
       if (length < 0 .or. at + length > e%size) return
-      if (kind == item_value .or. kind == item_list) then
+      if (kind == item_value .or. kind == item_node .or. kind == item_list) then
         if (bytes_waiting + length + 8 <= pack_room .and. waiting_count < size(waiting)) call put_logged(kind, at, length, is_there)
       end if
       if (kind == item_name) then

@@ -39,7 +39,7 @@ program test_store
     waste_bytes(i) = achar(0)
   end do
   no_hash(1) = ' '
-  call open_disk(671088640)                          ! 10 regions
+  call open_disk(805306368)                          ! 12 regions
   do i = 1, 9
     password(i) = word(i:i)
   end do

@@ -29,7 +29,7 @@ program test_image
     y = mod(y*48271, 2147483647_int64)                           ! Park, Miller, Stockmeyer (1993)
     b(i) = achar(int(mod(y/8, 256_int64)))
   end do
-  call open_disk(536870912)
+  call open_disk(603979776)
   call make_store(by_password, password, 4, recovery, 5_int64, is_done)
   call check(is_done, 'store')
   text(1) = 'n'

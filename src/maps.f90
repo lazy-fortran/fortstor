@@ -4,7 +4,7 @@ module maps
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, put_number, get_hash, copy_part, are_equal, order_of
   use writing, only: trouble
-  use values, only: put_value, value_size, read_value
+  use values, only: put_node, value_size, read_value
   use marks, only: mark_node
   implicit none
   private
@@ -123,7 +123,7 @@ contains
     at = (l - 1)*node_room
     call put_number(w%node, at + 1, int(l - 1, int64))
     call put_number(w%node, at + 9, int(w%entries(l), int64))
-    call put_value(w%node(at + 1:at + w%length(l)), hash)
+    call put_node(w%node(at + 1:at + w%length(l)), hash)
     call copy_part(hash, 1, rest, 1, 32)
     call copy_part(hash, 1, w%node_hash, 32*l - 31, 32)
     call put_number(rest, 33, w%leaves(l))
