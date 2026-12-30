@@ -55,7 +55,9 @@ offers a lock, so that one writer at a time changes names. It knows neither keys
 | folders, snapshots | work: entries by their path, history of each hour and day |
 | bare disk | works in FortOS |
 | one file on Linux | works, also after random kills |
-| room given back to the file system, more than one device or vault, S3 | planned |
+| room given back to the file system | works on Linux and macOS, not tested on Windows |
+| a bucket below the file | works, see [layers of devices](#layers-of-devices) |
+| more than one vault or disk | planned |
 
 **One file instead of a folder of packs.** A bare disk and a file differ only in the module `store_disk`, so the order of writing, recovery and all tests are the same for both.
 The file grows with its contents, and Linux, macOS and Windows can give the room of a free region in its middle back. A folder would need a second way to write, to clean and to recover.
@@ -81,24 +83,40 @@ One short list for each vault. What is not stated has the default.
 | deletion | current data by a person only. On a full disk the older half of the snapshots goes. In a cache everything may go, cheapest first |
 | confirmed | when the data are on the disk. A cache does not wait |
 | encryption | on. An open vault uses suite 1 of FORMAT.md, which only notices damage. Fixed when the vault is created |
-| local room | no limit. With a limit and a second place, see [layers of devices](#layers-of-devices) |
+| local room | no limit. With a limit and a bucket, see [layers of devices](#layers-of-devices) |
 
 Only the copies that can fail apart count. Two folders on one disk are one, and all disks of a storage network (SAN) are one.
 
 ## Layers of devices
 
-*Planned.* A vault can lie on a fast device with little room and a slow one with much, such as a file on an SSD above object storage.
+A store can lie in a bucket of an S3 server, with a file of limited size on an SSD above it. This works below `store_disk`, so the rest of the store does not know of it.
 
 | Place | Holds |
 |---|---|
 | memory | blocks read recently, within a fixed budget |
-| fast device | log, index, new packs and packs that are read often |
-| slow device | every pack |
+| file on the SSD | what is not uploaded yet, and the blocks of 64 KiB that are used most, whether of packs, index or maps |
+| bucket | everything |
 
-- A change is confirmed as soon as it is in the log on the fast device. Its pack is copied to the slow one afterwards.
-- A pack leaves the fast device only as a whole, and only after its copy was read back and checked. Making room rewrites nothing.
-- If the slow device does not answer, writing goes on until the room for packs without a copy is used up. Then it stops with an error and drops nothing.
-- Every index can be made again from the packs. A program that is killed goes on from the log within seconds.
+- **Writing.** A change is confirmed when it is on the SSD. A thread uploads the state of the disk at one moment when 16 MiB are new, or each minute. Others go on writing meanwhile.
+- **Objects never change.** New bytes of a region become a new object of up to 32 MiB. Small ones at its end are joined with it, so that a region has at most 24. A [list](FORMAT.md#store-in-a-bucket) of all objects is replaced as a whole. The bucket holds a complete store at every moment, and a new computer opens it from there with an empty file.
+- **A block leaves the SSD only after its object was read back and compared.** Before that, a note in a journal says where it is from now on. So a power cut can never make the store look for it in the wrong place.
+- **Limit.** The file never grows beyond it. If everything in it still waits for the upload, writing waits too, and fails if the server does not answer. Nothing is dropped that has no copy.
+- **One writer.** The list names the local device that wrote it. If another one has gone on with the bucket, the first stops uploading.
+
+**What stays.** The original bytes cannot be computed again, so all of them are in the bucket, and only the time to fetch a block counts. It is the same for each block, so the number of uses decides. New blocks wait in a short queue and leave first unless they are used
+again. Reading everything once, as a cleaning or a new search index does, therefore pushes out little that is used often. This is S3-FIFO, from
+[Yang and others (2023)](https://doi.org/10.1145/3600006.3613147). Share of reads that have to fetch their block, in a simulation with made-up reads of 200,000 blocks:
+
+| Reads | Room for | S3-FIFO | Least recently used |
+|---|---|---|---|
+| some blocks more often than others | 1 % | 53 % | 64 % |
+| | 20 % | 24 % | 29 % |
+| the same, and a third of the reads goes through all blocks in order | 1 % | 69 % | 79 % |
+| | 20 % | 46 % | 53 % |
+| the often used ones change all the time | 1 % | 66 % | 66 % |
+| | 20 % | 33 % | 31 % |
+
+*Not done:* reading several missing blocks at the same time, limits of speed, a second reader of the same bucket, and tests with real reads.
 
 ## Large vaults
 
@@ -172,7 +190,7 @@ Each point has a proposal. It is settled before the step that needs it, and chan
 | 1 | folders and snapshots in fortstor | done |
 | 2 | FortOS asks for the password at the start and reaches files without Linux | files are listed, read and written at its prompt |
 | 3 | store in a file on Linux, open vaults, compression, 10 billion contents | 100 million web pages are stored and read back, random kills lose nothing confirmed, the start takes seconds |
-| 4 | object storage as a second device below the file | the file stays within its limit, and a lost file is made again from the bucket |
+| 4 | object storage as a second device below the file | done |
 | 5 | cache of fortcache and fo | a build is not slower than with the store of [fortsched](https://github.com/lazy-fortran/fortsched), which is then deleted |
 | 6 | cache shared by several machines | a result of one is used on another, and each works alone |
 | 7 | dat keeps its runs here, encrypted copy off site as a second store that only receives | a restore from the copy gives the same hashes |

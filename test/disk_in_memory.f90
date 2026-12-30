@@ -5,10 +5,11 @@ module store_disk
   implicit none
   private
   external :: put_byte
-  public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, open_disk, cut_power, writes_left, &
-            damage_log, damaged_kind, wipe, show_disk, random
+  public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, free_region, is_region_ready, open_disk, cut_power, &
+            writes_left, damage_log, damaged_kind, wipe, show_disk, random
 
-  integer, parameter :: sector = 512
+  integer, parameter :: sector = 512, region = 67108864
+  integer, allocatable :: filled(:)    ! bytes of each region up to the last one written
   character(len=1), allocatable :: now(:), safe(:)   ! what a reader sees, what is there after a power cut
   logical, allocatable :: is_dirty(:)
   integer, allocatable :: dirty(:)
@@ -51,6 +52,10 @@ contains
     do i = 1, length/sector
       is_dirty(i) = .false.
     end do
+    allocate (filled((length + region - 1)/region))
+    do i = 1, size(filled)
+      filled(i) = 0
+    end do
   end subroutine open_disk
 
   subroutine read_disk(at, bytes, is_done)
@@ -71,6 +76,8 @@ contains
     if (.not. is_done) return
     length = size(bytes)
     writes = writes + 1
+    s = int(at)/region + 1
+    filled(s) = max(filled(s), int(at) - (s - 1)*region + length)
     if (writes <= place_limit) places(writes) = int(at)
     if (writes <= place_limit) lengths(writes) = length
     if (writes_left > 0) writes_left = writes_left - 1
@@ -92,6 +99,21 @@ contains
     end do
     is_done = writes_left /= 0
   end subroutine write_disk
+
+  subroutine free_region(address)      ! whoever still needs it finds nothing, also after a power cut
+    integer(int64), intent(in) :: address
+    integer :: r
+    if (writes_left == 0) return
+    r = int(address)/region + 1
+    if (filled(r) > 0) call wipe(int(address), filled(r))
+    filled(r) = 0
+  end subroutine free_region
+
+  function is_region_ready(address) result(is_ready)             ! not always, as if an upload still read it
+    integer(int64), intent(in) :: address
+    logical :: is_ready
+    is_ready = address >= 0
+  end function is_region_ready
 
   subroutine flush_disk(is_done)
     logical, intent(out) :: is_done

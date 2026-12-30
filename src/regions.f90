@@ -3,11 +3,11 @@
 ! they die at different speeds.
 module regions
   use, intrinsic :: iso_fortran_env, only: int64
-  use store_disk, only: disk_bytes
+  use store_disk, only: disk_bytes, free_region, is_region_ready
   implicit none
   private
   public :: region_size, region_count, open_regions, take_all_regions, clear_marks, mark_region, region_of, take_region, &
-            take_place, continue_behind, is_being_written, free_regions, room_left, rest_of_region, next_place, &
+            free_unused, take_place, continue_behind, is_being_written, free_regions, room_left, rest_of_region, next_place, &
             for_packs, for_index, for_nodes
 
   integer(int64), parameter :: region_size = 67108864_int64
@@ -15,6 +15,7 @@ module regions
   integer, parameter :: for_packs = 1, for_index = 2, for_nodes = 3
   integer :: region_count = 0, free_regions = 0
   logical, allocatable :: is_used(:)                 ! region r has the place r + 1
+  logical, allocatable :: was_used(:)                ! since the device was told last that nothing needs it
   integer(int64) :: next_place(3) = [0, 0, 0]        ! 0: a new region is needed
 
 contains
@@ -26,8 +27,12 @@ contains
   end function region_of
 
   subroutine open_regions()
+    integer :: r
     region_count = int(disk_bytes()/region_size)
-    if (.not. allocated(is_used)) allocate (is_used(region_count))
+    if (.not. allocated(is_used)) allocate (is_used(region_count), was_used(region_count))
+    do r = 1, region_count
+      was_used(r) = .true.
+    end do
     next_place(for_packs) = 0
     next_place(for_index) = 0
     next_place(for_nodes) = 0
@@ -68,11 +73,21 @@ contains
     address = -1
     do r = 1, region_count
       if (is_used(r)) cycle
+      if (.not. is_region_ready((r - 1)*region_size)) cycle
       address = (r - 1)*region_size
+      was_used(r) = .true.
       call mark_region(address)
       return
     end do
   end subroutine take_region
+
+  subroutine free_unused()             ! regions that neither start record needs any more. The device can use their room
+    integer :: r
+    do r = 1, region_count
+      if (was_used(r) .and. .not. is_used(r)) call free_region((r - 1)*region_size)
+      was_used(r) = is_used(r)
+    end do
+  end subroutine free_unused
 
   function rest_of_region(goal) result(r)            ! bytes behind the last envelope
     integer, intent(in) :: goal

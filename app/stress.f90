@@ -1,9 +1,11 @@
 ! Writes made-up contents into an open store, each under an address of 80 letters in a layered map, or checks them:
 ! fortstor-stress FILE GIB write|check COUNT [LENGTH [CHANGE]]
+! With FORTSTOR_URL, FORTSTOR_BUCKET, FORTSTOR_REGION, FORTSTOR_KEY, FORTSTOR_SECRET, FORTSTOR_PREFIX and FORTSTOR_LOCAL_MIB in the
+! environment everything lies in a bucket, and the file holds a limited part.
 ! May be killed at any moment. Afterwards everything up to the number that the name count leads to has to be there.
 program stress
   use, intrinsic :: iso_fortran_env, only: int64, real64
-  use store_disk, only: open_disk
+  use store_disk, only: open_disk, open_layered_disk, close_disk, upload_disk, bucket_place
   use byte_numbers, only: number_at, put_number, get_hash, are_equal
   use key_pages, only: without_key
   use names, only: find_name, set_name, name_at, names_value, names_layers
@@ -33,7 +35,7 @@ program stress
   if (length < 2*address_length) error stop 'contents have to be longer than their address'
   allocate (b(2*length + 16), c(2*length + 16))
   call system_clock(begin, rate)
-  call open_disk(trim(path), gib*1073741824_int64, is_done)
+  call open_place(is_done)
   if (.not. is_done) error stop 'the file cannot be opened, or another program has it'
   call open_store(without_key, none, 0, is_right, is_done)
   if (.not. is_done .and. what == 'write') then
@@ -49,8 +51,40 @@ program stress
     '  index entries: ', entry_count(values_index), '  packs: ', pack_count, '  layers: ', addresses%count
   if (what == 'write') call write_more()
   if (what == 'check') call check_some()
+  is_done = .true.
+  if (what == 'write') call upload_disk(is_done)
+  if (.not. is_done) error stop 'the upload fails'
+  call close_disk()
 
 contains
+
+  subroutine open_place(is_there)
+    logical, intent(out) :: is_there
+    type(bucket_place) :: place
+    integer(int64) :: mib
+    character(len=300) :: word
+    call get_environment_variable('FORTSTOR_LOCAL_MIB', word)
+    if (word == '') then
+      call open_disk(trim(path), gib*1073741824_int64, is_there)
+      return
+    end if
+    read (word, *) mib
+    call get_setting('URL', place%url)
+    call get_setting('BUCKET', place%name)
+    call get_setting('REGION', place%region)
+    call get_setting('KEY', place%key)
+    call get_setting('SECRET', place%secret)
+    call get_setting('PREFIX', place%prefix)
+    call open_layered_disk(trim(path), gib*1073741824_int64, mib*1048576, place, is_there)
+  end subroutine open_place
+
+  subroutine get_setting(name, text)
+    character(len=*), intent(in) :: name
+    character(len=:), allocatable, intent(out) :: text
+    character(len=300) :: word
+    call get_environment_variable('FORTSTOR_'//name, word)
+    text = trim(word)
+  end subroutine get_setting
 
   function argument(n, default) result(r)
     integer, intent(in) :: n
