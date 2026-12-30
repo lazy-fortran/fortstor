@@ -16,8 +16,8 @@ TESTS := gcm envelopes argon2 sorted_runs store open_store folders layers
 # Two of the random numbers that found an error: a removed name came back after a recovery, a full disk with little in it stayed full
 KNOWN_SEEDS := 123212011499 28110936777308999
 SEEDS ?= 50
-.PHONY: rescue test test-seeds test-format test-image test-rescue test-file $(TESTS:%=test-%)
-test: $(TESTS:%=test-%) test-format test-image test-rescue test-file $(KNOWN_SEEDS:%=test-seed-%)
+.PHONY: rescue test test-seeds test-format test-image test-rescue test-file test-s3 $(TESTS:%=test-%)
+test: $(TESTS:%=test-%) test-format test-image test-rescue test-file test-s3 $(KNOWN_SEEDS:%=test-seed-%)
 
 $(FORTOS)/Makefile:
 	@mkdir -p $(@D)
@@ -90,6 +90,10 @@ test-seeds:
 
 test-file:                             # the store in a file of Linux, as other programs get it by fpm
 	bash test/file.sh
+
+test-s3: test-file                     # after it, since both use the build folder of fpm
+	rm -f build/s3-port; python3 test/s3/server.py > build/s3-port & server=$$!; trap 'kill $$server' EXIT; \
+	until [ -s build/s3-port ]; do sleep 0.1; done; fpm test s3 --profile release -- $$(cat build/s3-port)
 
 # The format by itself, and a store of the library read by an independent program
 test-format:
