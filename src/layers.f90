@@ -7,7 +7,8 @@ module layers
   use values, only: put_node, value_size, read_value
   use marks, only: mark_rounds
   use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, open_map_at, next_in_map, removed, &
-                  key_limit, rest_limit, entry_size, put_map_entry
+                  entry_size, put_map_entry
+  use nodes, only: key_limit, rest_limit
   implicit none
   private
   public :: layered_map, new_layers, open_layers, change_layers, save_layers, find_in_layers, start_scan, next_in_scan, &

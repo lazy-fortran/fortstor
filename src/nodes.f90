@@ -7,9 +7,12 @@ module nodes
   use values, only: value_size, read_value
   implicit none
   private
-  public :: node_memory, node_reads, nodes_kept, kept, open_nodes, take_node, leave_node
+  public :: node_memory, node_reads, nodes_kept, kept, open_nodes, take_node, leave_node, below, &
+            key_limit, rest_limit
 
   integer(int64) :: node_memory = 134217728_int64    ! bytes of nodes that stay. A program sets it before it opens a store
+  integer, parameter :: below = 3                    ! kind of an entry that leads to a node. The others are in maps.f90
+  integer, parameter :: key_limit = 1024, rest_limit = 128
   integer, parameter :: largest_node = 66704         ! a full one and one more entry
   integer(int64) :: node_reads = 0                   ! nodes that were not in memory, to be looked at by tests
   integer(int64) :: nodes_kept = 0                   ! bytes
@@ -17,6 +20,7 @@ module nodes
 
   type :: kept_node
     character(len=1), allocatable :: content(:)
+    integer, allocatable :: place(:)   ! of its entries, each stands behind it. So a search can halve the node again and again
     character(len=1) :: hash(32)
     integer :: length                  ! 0: this place is free
     integer :: uses                    ! since the hand came by
@@ -42,7 +46,7 @@ contains
     end if
     if (.not. allocated(kept)) allocate (kept(places), first(places))
     do i = 1, size(kept)
-      if (allocated(kept(i)%content)) deallocate (kept(i)%content)
+      if (allocated(kept(i)%content)) deallocate (kept(i)%content, kept(i)%place)
       kept(i)%length = 0
       kept(i)%stamp = 0
       first(i) = 0
@@ -100,12 +104,16 @@ contains
     n = hand
     allocate (kept(n)%content(length))
     call read_value(hash, 0_int64, kept(n)%content, is_done)
-    if (.not. is_done) deallocate (kept(n)%content)
-    if (.not. is_done) return
+    kept(n)%length = int(length)
+    if (is_done) call find_entries(n, is_done)
+    if (.not. is_done) then
+      kept(n)%length = 0
+      deallocate (kept(n)%content)
+      return
+    end if
     call copy_part(hash, 1, kept(n)%hash, 1, 32)
     last_stamp = last_stamp + 1
     kept(n)%stamp = last_stamp
-    kept(n)%length = int(length)
     kept(n)%uses = 0
     s = start_of(hash)
     kept(n)%next = first(s)
@@ -113,6 +121,31 @@ contains
     nodes_kept = nodes_kept + length
     node_reads = node_reads + 1
   end subroutine read_node
+
+  subroutine find_entries(n, is_done)  ! is_done is false if they do not fill the node
+    integer, intent(in) :: n
+    logical, intent(out) :: is_done
+    integer(int64) :: count, head, rest
+    integer :: i, at, key
+    count = number_at(kept(n)%content, 9)
+    is_done = count >= 0 .and. count <= kept(n)%length/16
+    if (.not. is_done) return
+    allocate (kept(n)%place(int(count)))
+    at = 16
+    do i = 1, int(count)
+      is_done = at + 16 <= kept(n)%length
+      if (.not. is_done) exit
+      head = number_at(kept(n)%content, at + 1)
+      rest = number_at(kept(n)%content, at + 9)
+      key = int(iand(head, 4294967295_int64))
+      is_done = key >= 0 .and. key <= key_limit .and. rest >= 0 .and. rest <= rest_limit .and. ishft(head, -32) <= below
+      if (.not. is_done) exit
+      kept(n)%place(i) = at
+      at = at + 16 + key + int(rest)
+    end do
+    is_done = is_done .and. at == kept(n)%length
+    if (.not. is_done) deallocate (kept(n)%place)
+  end subroutine find_entries
 
   subroutine make_room(length)         ! at the hand. The nodes go that were not used since it last came by
     integer, intent(in) :: length
@@ -143,6 +176,6 @@ contains
     nodes_kept = nodes_kept - kept(n)%length
     kept(n)%length = 0
     kept(n)%stamp = 0
-    deallocate (kept(n)%content)
+    deallocate (kept(n)%content, kept(n)%place)
   end subroutine drop
 end module nodes

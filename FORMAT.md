@@ -1,4 +1,4 @@
-# Format of a store, version 1
+# Format of a store, version 2
 
 A store keeps values, sorted maps of them, and names that change. This document defines its bytes. A program that follows it can read a store without this library.
 [STORE.md of FortOS](https://github.com/lazy-fortran/fortos/blob/main/design/STORE.md) says why it is built this way.
@@ -15,6 +15,15 @@ State: draft. [`test/format.py`](test/format.py) writes and reads this format an
 | A removed key differs from one that never existed | entry `removed` in maps and changes |
 | Simple to read | integers of 8 bytes, one way for each thing |
 
+## Versions
+
+| Version | Blocks | Frames | Written by |
+|---|---|---|---|
+| 2 | 8 KiB | 8 KiB | the library since pull request 25 |
+| 1 | 64 KiB | none, later 32 KiB | drafts up to pull request 23 |
+
+The library reads and writes version 2 only. `find_version` tells which one a disk has, so that a program can say why it does not open. For a short time, in pull request 24, stores with blocks of 8 KiB also said version 1.
+
 ## Notation
 
 - All numbers are integers of 8 bytes, lowest byte first, from 0 to 2^63 - 1, unless another size is given.
@@ -25,7 +34,7 @@ State: draft. [`test/format.py`](test/format.py) writes and reads this format an
 ## Files
 
 ```text
-format                      text: "fortstor 1" and a line feed
+format                      text: "fortstor 2" and a line feed
 lock                        empty, locked by whoever adds a change
 domains/ID/start.0, start.1 the two start records
 domains/ID/log/NUMBER       changes, the file is named by its first one, 20 decimal digits
@@ -44,7 +53,7 @@ so that writing one envelope never touches another. A disk may still write only 
 
 | Bytes | Header |
 |---|---|
-| 0-7 | `fstor 1` and a line feed |
+| 0-7 | `fstor 2` and a line feed, where 2 is the version of the format |
 | 8-15 | kind: 1 pack, 2 index, 3 change, 4 start, 6 list, 7 page with packs |
 | 16-23 | suite |
 | 24-31 | size of the content `N` |
@@ -68,7 +77,7 @@ So all blocks start at a multiple of 8 KiB, and an envelope of 8192 blocks has e
 | 1 | as it is | first 16 bytes of the SHA-256 of header, number of the block, content |
 | 2 | AES-256-GCM, nonce: number of the block in 8 bytes, then 4 bytes 0. The header is authenticated with it | that of GCM |
 
-Key and key check are the 64 bytes of HKDF-SHA-256 ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869)) with the key of the domain as input, the salt, and the text `fortstor 1` as info.
+Key and key check are the 64 bytes of HKDF-SHA-256 ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869)) with the key of the domain as input, the salt, and the text `fortstor 2` as info.
 Suite 1 takes 32 zero bytes as the key of the domain.
 
 - **No nonce repeats**, because every envelope has its own salt and so its own key. An interrupted envelope is never continued but written again with a new salt.
@@ -283,7 +292,7 @@ A new envelope goes behind the last one if it fits, otherwise into a free region
 The *address* of an envelope is its first byte, counted from the start of the store, which is a multiple of 64 MiB. Where the hash is the name of a file, the address is 0.
 
 **Start records.** They lie at the start of regions 0 and 1. Behind each, at byte 4096 of the region, stands the same [key page](#key-page). The rest of these two regions is unused.
-A store on a bare disk has one domain in version 1.
+A store on a bare disk has one domain.
 
 **Copy of the start record.** Each start record is written among the packs as well, before its own place. Nothing names this copy. If both places are damaged, a search of the whole disk
 finds it, and with it the names that have not changed since.
@@ -358,7 +367,7 @@ and compares what a reader finds. Measured there:
 
 ## Open
 
-- Measure sizes of blocks, pieces and nodes with real data before version 1 is fixed.
+- Measure sizes of blocks, pieces and nodes with real data before the format is fixed.
 - The key of a domain under a security key or a chip, and in a store of files.
 - Proof that a store was not set back to an older state: the latest number, signed, at a second place.
 - Values above 1.6 TB, whose list of pieces does not fit into one pack.

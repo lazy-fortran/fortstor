@@ -25,7 +25,7 @@ module store
   use key_pages, only: write_keys, clear_keys, open_keys, by_password, without_key
   implicit none
   private
-  public :: make_store, open_store, commit, sum_up, renew, take_memory
+  public :: make_store, find_version, open_store, commit, sum_up, renew, take_memory
   ! For recovery.f90
   public :: change, page, item_value, item_node, item_list, item_name, put_logged, take_name, read_names, start_again
 
@@ -404,6 +404,24 @@ contains
     start_place = 1
     may_write = .true.
   end subroutine start_again
+
+  ! Of the format of the store on the disk, 0: there is none. open_store refuses all but format_version of envelopes.f90
+  subroutine find_version(version)
+    integer, intent(out) :: version
+    character(len=8), parameter :: mark = 'fstor ? '
+    character(len=1) :: head(4096)
+    integer :: place, i
+    logical :: is_done
+    do place = 1, 2
+      version = 0
+      call read_disk((place - 1)*region_size, head, is_done)
+      if (is_done) version = ichar(head(7)) - 48
+      do i = 1, 6
+        if (head(i) /= mark(i:i)) version = 0
+      end do
+      if (version > 0) return
+    end do
+  end subroutine find_version
 
   subroutine open_store(kind, secret, length, is_right, is_done) ! kind: by_password, by_recovery, by_key or without_key
     integer, intent(in) :: kind, length

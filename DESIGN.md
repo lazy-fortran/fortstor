@@ -184,7 +184,7 @@ Cleaning marks what is alive in a second index of the same kind, so it needs no 
 
 ## Undecided
 
-Each point has a proposal. It is settled before the step that needs it, and changes of the format come before version 1 is final.
+Each point has a proposal. It is settled before the step that needs it, and changes of the format come before the format is final.
 
 | Question | Why it is open | Proposal | Needed for |
 |---|---|---|---|

@@ -27,13 +27,13 @@ contains
   subroutine end_hash(x, text)         ! 64 hexadecimal digits
     type(hash_state), intent(inout) :: x
     character(len=64), intent(out) :: text
-    character(len=16), parameter :: digits = '0123456789abcdef'
-    integer :: i
+    integer :: i, c
     text = sha256_stream_final(x%stream)
     if (text == '') error stop 'the library of the system for SHA-256 fails'
     x%h = 0
     do i = 1, 64
-      x%h((i + 7)/8) = 16*x%h((i + 7)/8) + index(digits, text(i:i)) - 1
+      c = ichar(text(i:i))
+      x%h((i + 7)/8) = 16*x%h((i + 7)/8) + iand(c, 15) + 9*ishft(c, -6)      ! a is 97 = 6*16 + 1
     end do
   end subroutine end_hash
 end module hashes

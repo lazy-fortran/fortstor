@@ -1,7 +1,7 @@
 ! Keeps the state that a store should have beside it and compares, also after power cuts at random places.
 program test_store
   use, intrinsic :: iso_fortran_env, only: int64
-  use store_disk, only: open_disk, cut_power, writes_left, random, damage_log, damaged_kind, wipe
+  use store_disk, only: open_disk, read_disk, write_disk, flush_disk, cut_power, writes_left, random, damage_log, damaged_kind, wipe
   use processor_ffi, only: can_seal
   use byte_numbers, only: put_number, copy_part, are_equal, get_hash
   use writing, only: trouble, write_envelope, change_number
@@ -10,10 +10,10 @@ program test_store
                     kind_pieces, open_pack_table, values_index
   use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, open_map_at, next_in_map, inline, hashed
   use key_pages, only: by_password, by_recovery, by_key, without_key, make_recovery_key, memory_blocks
-  use envelopes, only: kind_pack, kind_index
+  use envelopes, only: format_version, version_digit, kind_pack, kind_index
   use blocks, only: domain_key, read_part
   use names, only: set_name, remove_name, find_name, name_at, names_value, names_map, names_folder
-  use store, only: make_store, open_store, commit, sum_up
+  use store, only: make_store, find_version, open_store, commit, sum_up
   use recovery, only: recover_store
   use cleaning, only: clean, restart
   use regions, only: free_regions, room_left, region_size, take_region, continue_behind, for_packs, for_index, &
@@ -56,6 +56,7 @@ program test_store
   end do
   call open_again(usual)
   if (.not. is_open) call open_with_keys()
+  call pretend_older()
   call note('  password and recovery key')
   call compare_large()
   call note('  large values')
@@ -93,6 +94,31 @@ program test_store
   call note('store is right')
 
 contains
+
+  subroutine pretend_older()           ! the version in both start records
+    integer :: version
+    call find_version(version)
+    call check(version == format_version, 'version of a new store')
+    call write_version('1')
+    call find_version(version)
+    call check(version == 1, 'version of an older store')
+    call open_store(usual, password, 9, is_right, is_done)
+    call check(.not. is_done, 'an older store is refused')
+    call write_version(version_digit)
+    call open_again(usual)
+  end subroutine pretend_older
+
+  subroutine write_version(digit)
+    character(len=1), intent(in) :: digit
+    character(len=1) :: page(4096)
+    integer :: place
+    do place = 0, 1
+      call read_disk(place*region_size, page, is_done)
+      page(7) = digit
+      call write_disk(place*region_size, page, is_done)
+    end do
+    call flush_disk(is_done)
+  end subroutine write_version
 
   subroutine open_with_keys()
     call copy_part(domain_key, 1, key, 1, 32)

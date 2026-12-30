@@ -4,7 +4,8 @@ module folders
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, put_number, copy_part, order_of
   use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, open_map_at, next_in_map, removed, inline, &
-                  hashed, rest_limit
+                  hashed
+  use nodes, only: rest_limit
   implicit none
   private
   public :: entry, small_limit, is_folder, is_file, is_link, format_bits

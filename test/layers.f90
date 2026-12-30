@@ -3,14 +3,14 @@ program test_layers
   use, intrinsic :: iso_fortran_env, only: int64
   use store_disk, only: open_disk, random, cut_power, writes_left
   use byte_numbers, only: put_number, number_at, are_equal
-  use maps, only: removed, inline, rest_limit
+  use maps, only: removed, inline
   use key_pages, only: without_key
   use values, only: put_value, put_node, value_place, find_value
   use packs, only: p
   use names, only: set_name, find_name, name_at, names_layers, names_value
   use store, only: make_store, open_store, commit
   use cleaning, only: clean
-  use nodes, only: node_memory, node_reads, nodes_kept
+  use nodes, only: rest_limit, node_memory, node_reads, nodes_kept
   use layers, only: layered_map, new_layers, open_layers, change_layers, save_layers, find_in_layers, start_scan, next_in_scan, &
                     layer_limit, work
   use processor_ffi, only: can_seal
