@@ -5,11 +5,15 @@ module compression
   use fortzip, only: zstd_compress_into, zstd_decompress_into, zstd_write_work_t, zstd_read_work_t, ZIP_OK
   implicit none
   private
-  public :: compress, expand, compression_level
+  public :: compress, expand, expand_with, expanding, compression_level
 
   integer :: compression_level = 3     ! 0: as it is, otherwise 1 to 9
+  type :: expanding                    ! memory for one thread
+    private
+    type(zstd_read_work_t) :: work
+  end type expanding
   type(zstd_write_work_t) :: write_work
-  type(zstd_read_work_t) :: read_work
+  type(expanding) :: read_work
 
 contains
 
@@ -30,6 +34,14 @@ contains
   end subroutine compress
 
   subroutine expand(bytes, goal, is_done)
+    character(len=1), intent(in), contiguous :: bytes(:)
+    character(len=1), intent(inout), contiguous :: goal(:)
+    logical, intent(out) :: is_done
+    call expand_with(read_work, bytes, goal, is_done)
+  end subroutine expand
+
+  subroutine expand_with(x, bytes, goal, is_done)    ! may run in several threads, each with its own memory
+    type(expanding), intent(inout) :: x
     character(len=1), intent(in), target, contiguous :: bytes(:)
     character(len=1), intent(inout), target, contiguous :: goal(:)
     logical, intent(out) :: is_done
@@ -40,7 +52,7 @@ contains
     if (.not. is_done) return
     call c_f_pointer(c_loc(bytes), from, [size(bytes)])
     call c_f_pointer(c_loc(goal), to, [size(goal)])
-    call zstd_decompress_into(from, to, n, status, read_work)
+    call zstd_decompress_into(from, to, n, status, x%work)
     is_done = status == ZIP_OK .and. n == size(goal)
-  end subroutine expand
+  end subroutine expand_with
 end module compression

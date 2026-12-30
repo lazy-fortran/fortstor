@@ -32,6 +32,10 @@ echo "right: ${ROUNDS:-12} kills, $last contents"
 [ "$last" -gt 0 ] || fail "nothing was written"
 python3 test/format.py stress "$store" 300 || exit 1
 
+"$stress" "$store" 1 threads 50000 300 16 > "$folder/out" 2>&1 || fail "threads: $(cat "$folder/out")"
+grep -qx 'with the lock: 0' "$folder/out" || fail "a content that is here was read with the lock: $(cat "$folder/out")"
+sed -n 's/^reads per s/right: 16 threads, reads per s/p' "$folder/out"
+
 store=$folder/full_store
 "$stress" "$store" 1 write 1000000 3000 > "$folder/full" 2>&1 && fail "a full store takes contents"
 grep -q 'a change fails' "$folder/full" || fail "$(cat "$folder/full")"

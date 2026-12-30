@@ -13,10 +13,12 @@ module store_disk
                           blocks_held, bytes_to_upload
   use local_device, only: open_device, close_device
   use objects, only: open_objects, is_answering
+  use present_reads, only: read_present
   implicit none
   private
   public :: disk_bytes, read_disk, write_disk, flush_disk, free_region, is_region_ready, random_bytes, open_disk, close_disk, &
-            read_ahead, keep_near, forget_near, open_layered_disk, room_on_disk, upload_disk, bucket_state, disk_use, bucket_place
+            read_ahead, keep_near, forget_near, read_here, &
+            open_layered_disk, room_on_disk, upload_disk, bucket_state, disk_use, bucket_place
 
   type :: bucket_place                 ! names of objects begin with prefix, which ends with /. url: see s3_open
     character(len=:), allocatable :: url, name, region, key, secret, prefix
@@ -125,6 +127,17 @@ contains
     is_done = status%ok()
     bytes(got + 1:) = achar(0)
   end subroutine read_disk
+
+  ! Several threads at a time and beside a change. Only what is in the file, and nobody promises that it still belongs together
+  subroutine read_here(at, bytes, is_done)
+    integer(int64), intent(in) :: at
+    character(len=1), intent(inout), contiguous :: bytes(:)
+    logical, intent(out) :: is_done
+    is_done = at >= 0 .and. at + size(bytes) <= total
+    if (.not. is_done) return
+    if (is_layered) call read_present(at, bytes, is_done)
+    if (.not. is_layered) call read_disk(at, bytes, is_done)
+  end subroutine read_here
 
   ! ------ For the next start, which shall not wait for a bucket again and again
 
