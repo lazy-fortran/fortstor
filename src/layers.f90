@@ -4,7 +4,7 @@
 module layers
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, put_number, copy_part, order_of
-  use values, only: put_value, value_size, read_value
+  use values, only: put_node, value_size, read_value
   use marks, only: mark_rounds
   use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, open_map_at, next_in_map, removed, &
                   key_limit, rest_limit, entry_size, put_map_entry
@@ -282,7 +282,7 @@ contains
       call copy_part(x%hash, 32*i - 31, list, list_line*(i - 1) + 1, 32)
       call put_number(list, list_line*(i - 1) + 33, x%entries(i))
     end do
-    call put_value(list(1:list_line*x%count), hash)
+    call put_node(list(1:list_line*x%count), hash)
   end subroutine save_layers
 
   subroutine add_layer(x, is_done)     ! with the changes that wait

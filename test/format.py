@@ -238,7 +238,7 @@ def read_map(root, get):
 FRAME = 32768                 # a frame ends with the record that reaches it
 
 
-def make_pack(records, count):
+def make_pack(records, count, holds_nodes):
     """records: hash -> (kind, bytes). count: number of the last change. Returns content, number of bytes in frames, hash -> (place, kind).
     The frames are not compressed, so that the bytes do not depend on a version of Zstandard"""
     content, frame, places, total = b"", b"", {}, 0
@@ -250,6 +250,7 @@ def make_pack(records, count):
             total += len(frame)
             frame = b""
     table = b"".join(name + numbers(kind, place) for name, (place, kind) in places.items())
+    total |= holds_nodes << 30
     return content + table + numbers(count, total, len(places)), total, places
 
 
@@ -491,7 +492,7 @@ class Store:
     def apply(self, count, time, _, items, __):
         self.count = count
         for kind, rest in items:
-            if kind == 1:
+            if kind in (1, 7):
                 self.found[sha(rest)] = rest
             elif kind == 2:
                 pack = self.open_pack(rest[:32], number(rest, 32))
@@ -591,7 +592,7 @@ class Writer:
         for name, content in ("format", b"fortstor 1\n"), ("lock", b""):
             with open(f"{folder}/{name}", "wb") as file:
                 file.write(content)
-        self.records, self.packs, self.entries, self.names, self.starts = {}, [], {}, {}, 0
+        self.records, self.packs, self.entries, self.names, self.starts, self.nodes = {}, [], {}, {}, 0, set()
         self.count, self.check, self.log = 0, bytes(32), 1
 
     def seal(self, kind, content):
@@ -610,16 +611,25 @@ class Writer:
             self.records[name] = BYTES, value
         return name
 
+    def put_node(self, value):
+        name = self.put(value)
+        self.nodes.add(name)
+        return name
+
     def pack(self):
-        """Writes one with all records. Returns the item that names it"""
-        content, total, places = make_pack(self.records, self.count)
+        """Writes all records, values and nodes apart. Returns the items that name the packs"""
+        nodes = {name: self.records.pop(name) for name in self.nodes if name in self.records}
+        values, self.records = self.records, {}
+        return [(2, self.write_pack(records, records is nodes)) for records in (values, nodes) if records]
+
+    def write_pack(self, records, holds_nodes):
+        content, total, places = make_pack(records, self.count, holds_nodes)
         stored = self.seal(PACK, content)
         name = sha(stored)
         with open(f"{self.folder}/packs/{name.hex()}", "wb") as file:
             file.write(stored)
         self.packs.append((name, 0, len(content) | total << 32))
         self.entries.update({record: (len(self.packs), *place) for record, place in places.items()})
-        self.records = {}
         return name + numbers(0, len(content) | total << 32)
 
     def write_index(self, kind, content):
@@ -644,13 +654,13 @@ class Writer:
 
     def start(self):
         """Both start records"""
-        root = make_map(self.names, self.put)
+        root = make_map(self.names, self.put_node)
         self.pack()
         self.starts += 1
         for place in 0, 1:
             content = make_list(self.entries, self.packs, self.write_index)
             name, _ = self.write_index(LIST, content)
-            start = numbers(self.count) + self.check + root + numbers(0, 0, 0, 0, len(content)) + name + numbers(self.starts)
+            start = numbers(self.count) + self.check + root + numbers(0, 0, 0, 0, len(content)) + name + numbers(self.starts, 0)
             stored = self.seal(START, start)
             assert len(stored) == PAGE
             with open(f"{self.home}/start.{place}", "wb") as file:
@@ -676,8 +686,8 @@ def example(folder):
         w.start()
         hello = w.put(b"Hello, store\n")
         folder_map = make_map({b"hello.txt": (INLINE, b"Hello, store\n"),
-                               b"large.txt": (HASH, w.put(b"0123456789" * 30) + numbers(300))}, w.put)
-        w.change([(2, w.pack()), name_is(b"greeting", 1, hello), name_is(b"project", 2, folder_map)], YEAR_2027)
+                               b"large.txt": (HASH, w.put(b"0123456789" * 30) + numbers(300))}, w.put_node)
+        w.change([*w.pack(), name_is(b"greeting", 1, hello), name_is(b"project", 2, folder_map)], YEAR_2027)
         w.start()
         w.change([(1, b"A small value lies in the log.\n"), name_is(b"note", 1, sha(b"A small value lies in the log.\n")),
                   name_is_gone(b"greeting")], YEAR_2027 + 10**9)
@@ -855,7 +865,7 @@ def check_start(work):
     w = Writer(folder, "0" * 16)
     w.start()
     large = random.Random(6).randbytes(3 << 20)
-    w.change([name_is(b"a", 1, w.put(large)), (2, w.pack())], 1)
+    w.change([name_is(b"a", 1, w.put(large)), *w.pack()], 1)
     w.start()
     w.change([name_is_gone(b"a")], 2)
     store = Store(folder, "0" * 16)
@@ -890,7 +900,7 @@ def fill_disk(path, disk):
             place, length = struct.unpack("<qq", head)
             disk.seek(place)
             disk.write(file.read(length))
-    disk.truncate(536870912)
+    disk.truncate(603979776)
     disk.flush()
 
 

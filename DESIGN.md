@@ -110,6 +110,7 @@ The first large user has more than 100 million web pages, most of them a few KiB
 | many small contents | those stored together are compressed together with Zstandard from [fortzip](https://github.com/lazy-fortran/fortzip) in [frames](FORMAT.md#pack) of 32 KiB that can be read alone. The hash is that of the original bytes. What does not shrink stays as it is |
 | many changes at random keys | [layers](FORMAT.md#map): recent changes are small maps of their own, which are joined later, so that a change does not rewrite a path from leaf to root |
 | versions of an entry | keys that end with a time. Equal contents are stored once |
+| maps that change all the time | their nodes lie in packs of their own, so that old ones go by whole packs and values stay where they are |
 | room without rewriting | originals and results that can be computed again lie in separate packs. A full device drops whole packs of results, and originals that have a copy below |
 | memory | the index stays on disk. Memory holds blocks read recently, the entries that no index file has yet and filters of the index files, all within a fixed budget |
 | several stores | everything that belongs to an open store lies in one record, so that a program opens as many as it needs |

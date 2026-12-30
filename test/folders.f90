@@ -26,7 +26,7 @@ program test_folders
     password(mod(i, 4) + 1) = 'p'
   end do
   memory_blocks = 64
-  call open_disk(536870912)
+  call open_disk(603979776)
   call make_store(by_password, password, 4, recovery, 5_int64, is_done)
   call check(is_done, 'store')
   call check_paths()

@@ -1,19 +1,21 @@
 ! Regions of 64 MiB on the disk, see "Bare disk" in FORMAT.md. Envelopes stand one after another in one region until it is full,
-! then a free one follows. Packs and what changes often, such as index files, are written to different regions.
+! then a free one follows. Packs with values, packs with nodes of maps, and index files are written to different regions, since
+! they die at different speeds.
 module regions
   use, intrinsic :: iso_fortran_env, only: int64
   use store_disk, only: disk_bytes
   implicit none
   private
   public :: region_size, region_count, open_regions, take_all_regions, clear_marks, mark_region, region_of, take_region, &
-            take_place, continue_behind, is_being_written, free_regions, room_left, rest_of_region, next_place, for_packs, for_index
+            take_place, continue_behind, is_being_written, free_regions, room_left, rest_of_region, next_place, &
+            for_packs, for_index, for_nodes
 
   integer(int64), parameter :: region_size = 67108864_int64
   integer, parameter :: reserved = 2                 ! regions 0 and 1 hold the start records
-  integer, parameter :: for_packs = 1, for_index = 2
+  integer, parameter :: for_packs = 1, for_index = 2, for_nodes = 3
   integer :: region_count = 0, free_regions = 0
   logical, allocatable :: is_used(:)                 ! region r has the place r + 1
-  integer(int64) :: next_place(2) = [0, 0]           ! of packs and of the rest. 0: a new region is needed
+  integer(int64) :: next_place(3) = [0, 0, 0]        ! 0: a new region is needed
 
 contains
 
@@ -28,6 +30,7 @@ contains
     if (.not. allocated(is_used)) allocate (is_used(region_count))
     next_place(for_packs) = 0
     next_place(for_index) = 0
+    next_place(for_nodes) = 0
     call clear_marks()
   end subroutine open_regions
 
@@ -45,7 +48,7 @@ contains
       is_used(r) = r <= reserved
     end do
     free_regions = region_count - reserved
-    do r = 1, 2                        ! the last one may be full, then next_place is behind it
+    do r = 1, 3                        ! the last one may be full, then next_place is behind it
       if (next_place(r) > 0) call mark_region(next_place(r) - 1)
     end do
   end subroutine clear_marks
@@ -91,14 +94,14 @@ contains
     logical :: is_one
     integer :: goal
     is_one = .false.
-    do goal = 1, 2
+    do goal = 1, 3
       if (next_place(goal) > 0) is_one = is_one .or. region_of(next_place(goal) - 1) + 1 == r
     end do
   end function is_being_written
 
-  function room_left() result(r)       ! bytes that may be written before a cleaning has to come. It needs two regions itself
+  function room_left() result(r)       ! bytes that may be written before a cleaning has to come. It needs three regions itself
     integer(int64) :: r
-    r = max(0, free_regions - 2)*region_size
+    r = max(0, free_regions - 3)*region_size
   end function room_left
 
   subroutine continue_behind(goal, address)          ! the end of the last envelope that is needed

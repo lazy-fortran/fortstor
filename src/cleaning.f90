@@ -21,7 +21,7 @@ module cleaning
   public :: clean, restart
 
   integer, parameter :: format_bits = 61440, folder_bits = 16384           ! of the mode of a file: S_IFMT and S_IFDIR of inode(7)
-  integer, parameter :: kept_regions = 2             ! stay free while values move, for index files
+  integer, parameter :: kept_regions = 3             ! stay free while values move, for index files
   integer(int64), parameter :: most_moved = 1073741824_int64               ! bytes in one cleaning, so that nobody waits for minutes
   integer, parameter :: folder_limit = 262144        ! folders that wait to be read
   character(len=1), allocatable :: folder(:)         ! their hashes
@@ -276,7 +276,7 @@ contains
       if (place%kind == 0 .or. place%pack /= n) cycle             ! it stands somewhere else
       if (place%frame /= entry%frame .or. place%position /= entry%position) cycle
       if (mark_of(hash) > 0) then
-        call move_value(hash, place, is_done)
+        call move_value(hash, place, p(n)%holds_nodes, is_done)
       else
         place%kind = 0
         place%pack = 0

@@ -3,18 +3,19 @@ module packs
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, put_number, copy_part, clear_part
   use envelopes, only: envelope, kind_pack, kind_packs, largest_content
-  use regions, only: for_index
+  use regions, only: for_index, for_packs, for_nodes
   use blocks, only: read_part, read_envelope
   use writing, only: write_envelope, trouble
   implicit none
   private
-  public :: pack, p, pack_count, open_packs, forget_packs, add_pack, drop_pack, pack_sizes, read_pack, page_count, page_limit, &
-            page_address, write_pages, read_page, put_pages, page_entry
+  public :: pack, p, pack_count, open_packs, forget_packs, add_pack, drop_pack, pack_sizes, records_number, set_records, goal_of, &
+            read_pack, page_count, page_limit, page_address, write_pages, read_page, put_pages, page_entry
 
   type :: pack
     integer(int64) :: address          ! 0: there is no pack with this number
     integer :: size                    ! of the content
     integer :: records                 ! bytes of them before they were compressed
+    logical :: holds_nodes             ! of maps, which die much sooner than values
     integer :: next                    ! free number
     integer(int64) :: alive            ! bytes that something leads to, see cleaning.f90
     character(len=1) :: hash(32)       ! of the whole envelope
@@ -58,8 +59,8 @@ contains
   end function page_count
 
   subroutine add_pack(address, length, records, hash, n)      ! n is 0 if there are too many
-    integer(int64), intent(in) :: address
-    integer, intent(in) :: length, records
+    integer(int64), intent(in) :: address, records             ! records: as set_records
+    integer, intent(in) :: length
     character(len=1), intent(in) :: hash(:)
     integer, intent(out) :: n
     n = free_number
@@ -72,16 +73,39 @@ contains
     end if
     p(n)%address = address
     p(n)%size = length
-    p(n)%records = records
+    call set_records(n, records)
     p(n)%alive = 0
     call copy_part(hash, 1, p(n)%hash, 1, 32)
     is_changed((n - 1)/in_page + 1) = .true.
   end subroutine add_pack
 
+  ! Their bytes before they were compressed, and 2^30 more if they are nodes. So it stands in the pack, in pages and in changes
+  function records_number(records, holds_nodes) result(r)
+    integer, intent(in) :: records
+    logical, intent(in) :: holds_nodes
+    integer(int64) :: r
+    r = records
+    if (holds_nodes) r = r + 1073741824_int64
+  end function records_number
+
+  subroutine set_records(n, number)
+    integer, intent(in) :: n
+    integer(int64), intent(in) :: number
+    p(n)%records = int(iand(number, 1073741823_int64))
+    p(n)%holds_nodes = iand(number, 1073741824_int64) /= 0
+  end subroutine set_records
+
+  function goal_of(holds_nodes) result(r)            ! for its region
+    logical, intent(in) :: holds_nodes
+    integer :: r
+    r = for_packs
+    if (holds_nodes) r = for_nodes
+  end function goal_of
+
   function pack_sizes(n) result(r)     ! as pages and changes tell them
     integer, intent(in) :: n
     integer(int64) :: r
-    r = ior(int(p(n)%size, int64), ishft(int(p(n)%records, int64), 32))
+    r = ior(int(p(n)%size, int64), ishft(records_number(p(n)%records, p(n)%holds_nodes), 32))
   end function pack_sizes
 
   subroutine drop_pack(n)              ! no value has its number any more
@@ -159,10 +183,11 @@ contains
       p(n)%address = number_at(page, at + 33)
       length = iand(number_at(page, at + 41), 4294967295_int64)
       records = ishft(number_at(page, at + 41), -32)
-      is_done = p(n)%address >= 0 .and. length <= largest_content .and. records <= largest_content
+      is_done = p(n)%address >= 0 .and. length <= largest_content .and. &
+                iand(records, 1073741823_int64) <= largest_content
       if (.not. is_done) return
       p(n)%size = int(length)
-      p(n)%records = int(records)
+      call set_records(n, records)
       p(n)%alive = 0
       call copy_part(page, at + 1, p(n)%hash, 1, 32)
       if (p(n)%address > 0) cycle

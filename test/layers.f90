@@ -1,12 +1,13 @@
-! A layered map gets random changes and has to say the same as a simple list of all keys, also after cleaning, opening and power cuts
+! A layered map gets random changes and has to say the same as a list of all keys, also after cleaning, opening and power cuts
 program test_layers
   use, intrinsic :: iso_fortran_env, only: int64
   use store_disk, only: open_disk, random, cut_power, writes_left
   use byte_numbers, only: put_number, number_at, are_equal
   use maps, only: removed, inline, rest_limit
   use key_pages, only: without_key
-  use values, only: put_value
-  use names, only: set_name, find_name, name_at, names_layers
+  use values, only: put_value, put_node, value_place, find_value
+  use packs, only: p
+  use names, only: set_name, find_name, name_at, names_layers, names_value
   use store, only: make_store, open_store, commit
   use cleaning, only: clean
   use layers, only: layered_map, new_layers, open_layers, change_layers, save_layers, find_in_layers, start_scan, next_in_scan, &
@@ -21,7 +22,7 @@ program test_layers
   character(len=1) :: none(1), text(5), hash(32), key(800), rest(rest_limit)
   integer :: turn, i, most, cleaned, scale
   character(len=1), allocatable :: junk(:)
-  logical :: is_right, is_done
+  logical :: is_right, is_done, is_calm
 
   none(1) = ' '
   do i = 1, 5
@@ -44,13 +45,17 @@ program test_layers
   cleaned = 0
   scale = 1                            ! without instructions of the processor for hashes the test takes long
   if (can_seal() == 1) scale = 3
+  is_calm = .false.
   work = 3                             ! joining takes longer than the next changes, so several merges run at the same time
   most = run(50*scale)
   call note('  little work on layers')
   work = 32
-  most = run(33*scale)
   most = run(67*scale)
+  is_calm = .true.                     ! every power cut throws merges away that are not finished, so only now the number is limited
+  most = run(20)
+  most = run(33*scale)
   call check(most <= 20, 'few layers')
+  is_calm = .false.
   call note('  enough work on layers')
   call check(cleaned >= 3, 'cleaning')
   work = 0                             ! until there is no room for another layer
@@ -85,7 +90,7 @@ contains
         call change(1 + random(keys), random(3) > 0)
       end do
       call compare_some(20)
-      if (random(6) == 0) then
+      if (random(6) == 0 .and. .not. is_calm) then
         call interrupt()
       else
         call save(.true.)
@@ -100,7 +105,7 @@ contains
       if (random(12) == 0) call compare_all(1 + random(keys))
       if (random(25) == 0) call compare_all(1)
       if (mod(turn, 50) == 25 .and. work > 0) call clean_up()
-      if (random(25) == 0) call open_again()
+      if (random(25) == 0 .and. .not. is_calm) call open_again()
     end do
   end function run
 
@@ -174,26 +179,57 @@ contains
     end do
   end function has_written
 
-  subroutine clean_up()                ! while layers are being joined. The region with their values is full, so it is emptied
-    integer :: i, k
+  function pack_of(hash, is_node) result(r)          ! of a value that has to stand in a pack for nodes or not
+    character(len=1), intent(in) :: hash(:)
+    logical, intent(in) :: is_node
+    integer :: r
+    type(value_place) :: place
+    logical :: is_right
+    call find_value(hash, place, is_done)
+    call check(is_done .and. place%kind > 0 .and. place%pack > 0, 'a value in a pack')
+    r = place%pack
+    is_right = p(r)%holds_nodes .eqv. is_node
+    call check(is_right, 'values and nodes in packs of their own')
+  end function pack_of
+
+  subroutine fill_region(is_node)      ! with what nobody needs
+    logical, intent(in) :: is_node
     character(len=1) :: other(32)
+    integer :: i, k
+    do i = 1, 64
+      do k = 1, size(junk), 4096
+        junk(k) = achar(random(256))
+      end do
+      call put_number(junk, 1, next + i)
+      if (is_node) call put_node(junk, other)
+      if (.not. is_node) call put_value(junk, other)
+    end do
+  end subroutine fill_region
+
+  subroutine clean_up()                ! while layers are being joined. The regions with their nodes and with a value are full
+    integer :: i, before, node_before
+    character(len=1) :: kept(32), kept_name(1)
     do i = 1, 500                      ! cleaning removes what an unfinished merge has written
       if (work /= 3 .or. has_written()) exit
       call change(1 + random(keys), .true.)
       call save(.true.)
     end do
     call check(work /= 3 .or. has_written(), 'a merge in the middle')
-    do i = 1, 64
-      do k = 1, size(junk), 4096
-        junk(k) = achar(random(256))
-      end do
-      call put_number(junk, 1, next + i)
-      call put_value(junk, other)
-    end do
+    kept_name(1) = 'v'
+    node_before = 0
+    call put_number(junk, 1, next)
+    call put_value(junk(1:100), kept)
+    call set_name(kept_name, names_value, kept)
+    call fill_region(.true.)
+    call fill_region(.false.)
+    before = pack_of(kept, .false.)
+    if (x%count > 0) node_before = pack_of(x%hash(1:32), .true.)
     time = time + 1
     writes_left = -1
     call clean(none, 0, time, is_done)
     call check(is_done, 'clean')
+    call check(pack_of(kept, .false.) /= before, 'cleaning moves a value')
+    if (x%count > 0) call check(pack_of(x%hash(1:32), .true.) /= node_before, 'cleaning moves a node')
     cleaned = cleaned + 1
     if (work /= 3) return
     work = 10000                       ! what was being joined comes to its end

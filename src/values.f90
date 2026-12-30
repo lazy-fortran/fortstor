@@ -6,8 +6,7 @@ module values
   use store_disk, only: disk_bytes
   use byte_numbers, only: number_at, put_number, get_hash, finish_hash, copy_part, clear_part
   use envelopes, only: kind_pack
-  use regions, only: for_packs
-  use packs, only: p, add_pack, read_pack
+  use packs, only: p, add_pack, read_pack, records_number, set_records, goal_of
   use frames, only: frame_size, put_frame, read_frame
   use writing, only: write_envelope, trouble, trouble_full, trouble_damage, change_number
   use sorted_runs, only: index_table, make_index_table, clear_index_table, add_entry, find_entry, is_index_full, &
@@ -15,7 +14,7 @@ module values
   use merges, only: flush_entries
   implicit none
   private
-  public :: value_place, find_value, has_value, value_size, read_value, read_record, put_value, put_record, start_value, &
+  public :: value_place, find_value, has_value, value_size, read_value, read_record, put_value, put_node, put_record, start_value, &
             add_to_value, end_value, kind_bytes, kind_pieces
   ! For the store
   public :: open_values, forget_values, write_pack, add_pack_values, open_pack_table, read_pack_entry, pack_entry, enter_place, &
@@ -44,6 +43,7 @@ module values
     integer :: kind, position, size
     integer :: frame, inner            ! position of the frame in the pack, and of the record in it
     integer :: next                    ! with the same slot
+    logical :: is_node                 ! of a map. It goes to another pack than values
   end type waiting_value
   type(waiting_value), allocatable :: waiting(:)
   integer, allocatable :: slot(:)      ! first value with this start of the hash
@@ -334,24 +334,33 @@ contains
   subroutine put_record(kind, bytes, hash)
     integer, intent(in) :: kind
     character(len=1), intent(in) :: bytes(:), hash(:)
+    call put_waiting(kind, .false., bytes, hash)
+  end subroutine put_record
+
+  subroutine put_waiting(kind, is_node, bytes, hash)
+    integer, intent(in) :: kind
+    logical, intent(in) :: is_node
+    character(len=1), intent(in) :: bytes(:), hash(:)
     if (has_value(hash) .or. trouble /= 0) return
     call make_room(size(bytes))
     if (trouble /= 0) return
-    call add_waiting(kind, size(bytes), hash)
+    call add_waiting(kind, is_node, size(bytes), hash)
     call copy_part(bytes, 1, content, waiting(waiting_count)%position + 1, size(bytes))
-  end subroutine put_record
+  end subroutine put_waiting
 
   subroutine make_room(length)
     integer, intent(in) :: length
     if (bytes_waiting + (length + 7)/8*8 > pack_room .or. waiting_count == waiting_limit) call write_pack()
   end subroutine make_room
 
-  subroutine add_waiting(kind, length, hash)         ! its bytes are to be copied to its position
+  subroutine add_waiting(kind, is_node, length, hash)          ! its bytes are to be copied to its position
     integer, intent(in) :: kind, length
+    logical, intent(in) :: is_node
     character(len=1), intent(in) :: hash(:)
     integer :: s, behind
     waiting_count = waiting_count + 1
     waiting(waiting_count)%kind = kind
+    waiting(waiting_count)%is_node = is_node
     waiting(waiting_count)%position = bytes_waiting
     waiting(waiting_count)%size = length
     call copy_part(hash, 1, waiting(waiting_count)%hash, 1, 32)
@@ -369,6 +378,13 @@ contains
     call get_hash(bytes, hash)
     call put_record(kind_bytes, bytes, hash)
   end subroutine put_value
+
+  subroutine put_node(bytes, hash)     ! a value that only a map or a list of maps leads to, so it lives no longer than they do
+    character(len=1), intent(in) :: bytes(:)
+    character(len=1), intent(inout) :: hash(:)
+    call get_hash(bytes, hash)
+    call put_waiting(kind_bytes, .true., bytes, hash)
+  end subroutine put_node
 
   ! A value of any size: start_value, its bytes in parts, end_value
   subroutine start_value(length)
@@ -444,36 +460,47 @@ contains
     is_done = trouble == 0
   end subroutine end_value
 
-  subroutine move_value(hash, place, is_done)        ! into the next pack
+  subroutine move_value(hash, place, is_node, is_done)         ! into the next pack
     character(len=1), intent(in) :: hash(:)
     type(value_place), intent(in) :: place
+    logical, intent(in) :: is_node
     logical, intent(out) :: is_done
     call read_record(place, 0, piece(1:place%size), is_done)
     if (.not. is_done) return
     call make_room(place%size)
     is_done = trouble == 0
     if (.not. is_done) return
-    call add_waiting(place%kind, place%size, hash)
+    call add_waiting(place%kind, is_node, place%size, hash)
     call copy_part(piece, 1, content, waiting(waiting_count)%position + 1, place%size)
   end subroutine move_value
 
   ! ------ Packs
 
-  subroutine put_frames(at)            ! all records that wait, into packed. at: their end
-    integer, intent(out) :: at
+  subroutine put_frames(is_node, at, count, bytes)   ! those that wait and are nodes or not, into packed. at: their end
+    logical, intent(in) :: is_node
+    integer, intent(out) :: at, count, bytes
     integer :: i, k, first, start, behind
+    logical :: is_last
     at = 0
-    first = 1
+    count = 0
+    bytes = 0
+    first = 0
     do i = 1, waiting_count
+      if (waiting(i)%is_node .neqv. is_node) cycle
+      if (first == 0) first = i
       start = waiting(first)%position
       behind = waiting(i)%position + (waiting(i)%size + 7)/8*8
-      if (behind - start < frame_size .and. i < waiting_count) cycle
+      is_last = i == waiting_count
+      if (.not. is_last) is_last = waiting(i + 1)%is_node .neqv. is_node
+      if (behind - start < frame_size .and. .not. is_last) cycle
       do k = first, i
         waiting(k)%frame = at
         waiting(k)%inner = waiting(k)%position - start
       end do
       call put_frame(content(start + 1:behind), packed, at)
-      first = i + 1
+      count = count + i - first + 1
+      bytes = bytes + behind - start
+      first = 0
     end do
   end subroutine put_frames
 
@@ -487,14 +514,24 @@ contains
     place%size = waiting(i)%size
   end subroutine get_new_place
 
-  subroutine write_pack()              ! with all values that wait
+  subroutine write_pack()              ! all that wait, in one pack with values and one with nodes
+    if (waiting_count == 0) return
+    call write_one_pack(.false.)
+    call write_one_pack(.true.)
+    if (trouble == 0) call forget_values()
+  end subroutine write_pack
+
+  subroutine write_one_pack(is_node)   ! none if nothing waits for it
+    logical, intent(in) :: is_node
     character(len=1) :: hash(32), check(32)
     type(value_place) :: place
     integer(int64) :: address
-    integer :: i, at, n
-    if (waiting_count == 0 .or. trouble /= 0) return
-    call put_frames(at)
+    integer :: i, at, n, count, bytes
+    if (trouble /= 0) return
+    call put_frames(is_node, at, count, bytes)
+    if (count == 0) return
     do i = 1, waiting_count
+      if (waiting(i)%is_node .neqv. is_node) cycle
       call get_new_place(i, place)
       call copy_part(waiting(i)%hash, 1, packed, at + 1, 32)
       call put_number(packed, at + 33, int(place%kind, int64))
@@ -502,12 +539,12 @@ contains
       at = at + pack_entry
     end do
     call put_number(packed, at + 1, change_number)               ! recovery takes the latest of several copies
-    call put_number(packed, at + 9, int(bytes_waiting, int64))
-    call put_number(packed, at + 17, int(waiting_count, int64))
+    call put_number(packed, at + 9, records_number(bytes, is_node))
+    call put_number(packed, at + 17, int(count, int64))
     address = -1
-    call write_envelope(for_packs, kind_pack, packed(1:at + table_end), address, hash, check)
+    call write_envelope(goal_of(is_node), kind_pack, packed(1:at + table_end), address, hash, check)
     if (trouble /= 0) return
-    call add_pack(address, at + table_end, bytes_waiting, hash, n)
+    call add_pack(address, at + table_end, records_number(bytes, is_node), hash, n)
     if (n == 0) trouble = trouble_full
     if (n == 0) return
     if (new_packs == new_pack_limit) then
@@ -517,13 +554,13 @@ contains
       new_pack(new_packs) = n
     end if
     do i = 1, waiting_count
+      if (waiting(i)%is_node .neqv. is_node) cycle
       call get_new_place(i, place)
       place%pack = n
       call enter_place(waiting(i)%hash, place)
       if (trouble /= 0) return
     end do
-    call forget_values()
-  end subroutine write_pack
+  end subroutine write_one_pack
 
   subroutine open_pack_table(n, count, at, written, is_done)     ! its entries begin at this position
     integer, intent(in) :: n
@@ -540,9 +577,9 @@ contains
     if (.not. is_done) return
     written = number_at(line, 1)
     number = number_at(line, 9)
-    is_done = number >= 0 .and. number <= pack_room
+    is_done = number >= 0 .and. iand(number, 1073741823_int64) <= pack_room
     if (.not. is_done) return
-    p(n)%records = int(number)         ! for a pack that was found without its page
+    call set_records(n, number)        ! for a pack that was found without its page
     number = number_at(line, 17)
     is_done = number >= 0 .and. number <= p(n)%size/pack_entry
     if (.not. is_done) return
