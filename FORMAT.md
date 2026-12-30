@@ -1,7 +1,7 @@
 # Format of a store, version 2
 
 A store keeps values, sorted maps of them, and names that change. This document defines its bytes. A program that follows it can read a store without this library.
-STORE.md of FortOS says why it is built this way.
+[DESIGN.md](DESIGN.md#reasons-for-the-format) says why it is built this way.
 
 State: draft. [`test/format.py`](test/format.py) writes and reads this format and made the [example](#example). It also reads what the library writes on a bare disk.
 

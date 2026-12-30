@@ -184,6 +184,154 @@ Each way is measured with 100 million entries before the format takes it in. The
 
 Cleaning marks what is alive in a second index of the same kind, so it needs no more memory for many contents than for few. It empties a pack by the pack's own table. With a disk of 64 GB the library takes about 200 MB of memory, and 90 MB more once it cleans.
 
+## Reasons for the format
+
+[FORMAT.md](FORMAT.md) defines the bytes. This section says why they are arranged like this.
+
+**One form for all.** A folder is a map from file name to content, a table one from key to row, an index one from column value to key, an array one from position to block, a disk one from
+number to block, a cache of a compiler one from task to result. File systems and databases store the same thing. They became separate because a file of Unix is only a row of bytes: the system does not know
+which bytes belong together, and a database had to add its own log, cache and locks above it.
+
+What differs is the arrangement, and it follows from the device. The sensible size of a request is about delay times speed: 1 KB for RAM, 100 KB for an SSD, a few MB for a hard disk or S3,
+many GB for tape. Programs do not see it.
+
+**Written once.** Packs are written from beginning to end and never changed. The same unit suits SSD, hard disk and object storage. For tape, many packs form one file. A change of one or several names is one entry in a log. It is complete or did not happen. This is the only place where the order of writers matters. A crash can lose only what was not reported as permanent. On start, two alternating start records and the end of the log are read, not the whole disk.
+
+**Encrypted from the first version**, including names, sizes of files and directories.
+
+- Every block is checked when it is read. A changed, exchanged or missing block is an error and
+  never false data.
+- Equal content is stored once within a vault only. Between vaults, sharing would reveal who
+  has the same data.
+
+Speed on one core of a Ryzen 9 5950X, OpenSSL, in GB/s:
+
+| Block | AES-256-XTS, as LUKS | AES-256-GCM, with check | SHA-256 |
+|---|---|---|---|
+| 512 bytes | 5.8 | 1.6 | 1.4 |
+| 4 KB | 7.2 | 3.9 | 1.9 |
+| 64 KB | 7.5 | 4.6 | 2.0 |
+
+The store is therefore **not faster per byte**, because it checks what it reads. It is faster where it does less:
+
+- **No queues.** dm-crypt hands a request to other threads up to four times. With requests of 4 KB on a disk in RAM,
+  [Cloudflare](https://blog.cloudflare.com/speeding-up-linux-disk-encryption/) measured 294 MB/s against 2,250 MB/s without encryption, and 640 MB/s with the queues removed. Linux
+  now has options for this. The store encrypts a whole block on the core that has the data in its cache, or gives large data to several cores.
+- **Encryption at the border to the disk only.** Content in RAM is decrypted and checked once and then read without any work.
+- **Few permanent writes.** Many small objects share one.
+- **Safe numbers for GCM.** A block of a pack is written once, so the number that must never repeat with a key is its position. A system that changes sectors in place cannot do this.
+
+### Lessons
+
+| System | Taken over | Avoided |
+|---|---|---|
+| Unix file systems | names in directories, simple reading | changes in place, rights attached to paths, many small files |
+| ZFS, Btrfs | checksums from top to bottom, atomic change, snapshots, parity over several disks | volumes, pools and dozens of settings |
+| git, Venti | content as name, equal content once | one file per object, no plan for large data |
+| S3 | whole objects, simple operations, any size | network request for each small object |
+| B-tree databases | sorted access, transactions | random writes in place |
+| log-structured databases (LSM) | sequential writing, merging in the background | unlimited merging during use: it gets a budget |
+| Parquet, HDF5, Zarr | columns, blocks, minimum and maximum per block | another file format |
+| archives with tape | few large files, fetching in advance | migration that programs notice only by hanging |
+| Nix, Bazel | results named by their inputs | separate stores for programs, data and caches |
+| IBM i, KeyKOS | memory and disk as one store | a store without visible cost of access |
+
+## One store, many views
+
+*The folder works, the other views are planned.*
+
+File system, SQL database and key-value store solve the same tasks separately: bytes on disk, names, order of changes, finding, caching, copies. Here these are
+solved once, and the known forms are views of the same data.
+
+| View | Is | For |
+|---|---|---|
+| folder | list of names and hashes | people, old programs |
+| table with SQL | records by column, with optional schema | evaluation, administration |
+| key and document | sorted table of keys, values of any form | programs, settings |
+| array | blocks with an index of positions. HDF5, NetCDF and Zarr stay as they are and get such an index beside them | simulation |
+| text and meaning | word and vector index | people, agents |
+| graph | table of relations: created from, calls, cites | origin of results, code |
+| S3 | names and values over HTTP | other systems |
+| log | values in order | messages, measurements |
+
+A run is thus a folder with files, a row with parameters, a node in the graph of origin and a hit in the search, without a copy.
+SQL and NoSQL are no longer a choice between systems. SQL is a language for questions, a schema a check that a
+project switches on.
+
+**Shared by all views**
+
+- Values never change, so every layer from processor cache to tape is transparent for them. A cached value cannot be out of date.
+- A change of several names is one entry in the log, hence a transaction, also across views: a file, its row and its relations appear together.
+- An index is a **result**, computed from a named state of the data by a known program. It is stored, dated and
+  computed again for changed pieces only, like compiled code. A lost index is no lost data.
+- A query names the state it refers to and is therefore repeatable. Its result is a value and can be used again.
+
+**What stays separate**
+
+| Limit | Consequence |
+|---|---|
+| No arrangement of data is best for reading, for changing and for space at once ([RUM conjecture](https://openproceedings.org/2016/conf/edbt/paper-12.pdf), unproved) | rows, columns, sorted or hashed is chosen per table by the [cost model](https://github.com/lazy-fortran/dat/blob/main/MODEL.md#6-keep-recompute-protect). Two arrangements of the same table are two results |
+| Many writers to the same record need one order | a service at one place orders them. Its speed is that of the link to it |
+| Names can be out of date in a cache | the reader chooses `current` or `known` with its age |
+| Bank bookings with thousands of writers | PostgreSQL as a program on the store, not a goal of our own |
+
+The core stays small: values, maps, names with transactions. [FoundationDB](https://apple.github.io/foundationdb/layer-concept.html) divides in the same
+way: a core with ordered keys and transactions, all data models and indices as layers above it. SQL and search are projects of their own above it.
+
+## Search
+
+*Planned.* A library of its own above fortstor.
+
+Search serves people and language models alike. A model answers from what it is given, so finding the right passages, few and with their source, decides
+the quality of the answer (retrieval-augmented generation, RAG).
+
+```text
+change -> cut -> describe -> indices          like compiling: only changed pieces, in the background
+question -> filter by rights and columns -> words + vectors + relations -> merge -> rank -> passages with source
+```
+
+**Preparing**
+
+1. **Cut along the structure**: section, table, procedure, record, message. For Fortran the tree of FortFront supplies procedures and calls. Pieces of equal length
+   are the last resort.
+2. **Describe the position**: each piece gets a short sentence about its document, for example "paper on X, section on transport".
+3. **Five indices**: words, exact names, vectors for meaning, relations, columns such as time, project, machine.
+
+**Asking**
+
+- Rights come first: a search sees only what the asker has handles for. Indices and model states are shared within a domain only, because frequencies and
+  response times would reveal other domains. Vectors reveal their text and are encrypted in the same domain.
+- Words find names and numbers, vectors find other wording, relations find what belongs to a hit. The lists are merged, and a small model orders the
+  best 150.
+- One query combines all: "runs with B > 2 T whose notes mention islands" is a column, a relation and a word.
+- The answer contains hash, position, age and origin of each passage, limited by a number of words that the asker states. *Stale* is marked, foreign
+  text keeps its mark.
+- An agent has four operations: `find`, `read`, `related`, `changed since`. It refines its question by itself. Small collections are read completely.
+
+Measured by [Anthropic](https://www.anthropic.com/engineering/contextual-retrieval), share of questions whose passage is missing among the first 20:
+
+| Method | Missing |
+|---|---|
+| vectors | 5.7 % |
+| vectors with described position | 3.7 % |
+| and words | 2.9 % |
+| and ordering by a model | 1.9 % |
+
+The same source advises giving collections below 200,000 tokens (word parts) to the model completely.
+
+**Little code**
+
+- **Vectors are compared completely at first.** A million vectors with 1,000 bytes each are 1 GB. At 100 GB/s from RAM, comparing all takes 10 ms. An approximate
+  index follows only when a collection after filtering exceeds about ten million, and it is again a result.
+- **A new language model** means a new index: its key is hash of the piece, model and cutting rule. It is computed in the background, and the name moves when it is
+  complete. Until then the old one answers.
+- **Repeated beginnings**: the internal state of a model after reading a text is a result with the key model and text. It is kept if computing it again costs more
+  than storing it.
+- **Models** are services at a place with rights. Confidential domains permit only local ones.
+
+**No perfect search, but a measured one.** Each project has a list of real questions with their known passages. Share found, words used and time are a test that runs like others. A method stays only if
+it improves them. Failed searches from daily use extend the list.
+
 ## Undecided
 
 Each point has a proposal. It is settled before the step that needs it, and changes of the format come before the format is final.
