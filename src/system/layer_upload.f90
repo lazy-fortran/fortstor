@@ -16,20 +16,33 @@ module layer_upload
 
   integer(int64), parameter :: whole_piece = 16777216_int64
   character(len=1) :: first_pages(2*block_bytes)     ! of regions 0 and 1 in the state that is being saved
+  integer :: next_region = 0           ! that no thread has taken yet
+  logical :: is_right = .true.         ! all regions so far are saved
 
 contains
 
-  subroutine upload_all(is_done)       ! the state of this moment, while others go on reading and writing. For one thread
+  ! The state of this moment, while others go on reading and writing. One call at a time. crew calls send_some, and several threads
+  ! of it may do that at the same time
+  subroutine upload_all(is_done, crew)
     logical, intent(out) :: is_done
-    integer :: r
+    interface
+      subroutine crew(send, regions)
+        interface
+          recursive subroutine send()
+          end subroutine send
+        end interface
+        integer, intent(in) :: regions           ! with something to save
+      end subroutine crew
+    end interface
     if (.not. is_swept) call sweep(is_swept)
     is_done = bytes_to_upload() == 0 .and. size(dropped) == 0 .and. seen_writer == writer
     if (is_done) return
     call begin_upload(is_done)
     if (.not. is_done) return
-    do r = 0, size(sent) - 1
-      if (is_done .and. sent(r + 1)%uploaded < sent(r + 1)%written) call send_region(r, is_done)
-    end do
+    next_region = 0
+    is_right = .true.
+    call crew(send_some, count(sent%uploaded < sent%written))
+    is_done = is_right
     if (is_done) call write_list(is_done)
     call end_upload(is_done)
     if (is_done) call remove_dropped()
@@ -49,7 +62,29 @@ contains
     call release()
   end subroutine begin_upload
 
-  subroutine send_region(r, is_done)
+  recursive subroutine send_some()     ! region by region, until all are taken or one fails
+    integer :: r
+    logical :: is_done
+    do
+      call hold()
+      do while (next_region < size(sent))
+        if (sent(next_region + 1)%uploaded < sent(next_region + 1)%written) exit
+        next_region = next_region + 1
+      end do
+      r = next_region
+      next_region = next_region + 1
+      is_done = is_right .and. r < size(sent)
+      call release()
+      if (.not. is_done) return
+      call send_region(r, is_done)
+      if (is_done) cycle
+      call hold()
+      is_right = .false.
+      call release()
+    end do
+  end subroutine send_some
+
+  recursive subroutine send_region(r, is_done)
     integer, intent(in) :: r
     logical, intent(out) :: is_done
     character(len=1), allocatable :: b(:), copy(:)

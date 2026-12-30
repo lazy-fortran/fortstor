@@ -35,13 +35,13 @@ program simulate
   end do
   is_down = .false.
   do i = 1, 40
-    call upload_all(is_done)
+    call upload_all(is_done, alone)
     if (is_dead) call come_back()
   end do
   hook => null()
   is_down = .false.
   do i = 1, 40
-    call upload_all(is_done)
+    call upload_all(is_done, alone)
     call come_back_if_dead()
   end do
   if (object_count() /= sum(region%pieces)) call fail('objects that nothing needs')
@@ -50,6 +50,15 @@ program simulate
   print '(a, i0, a, 7(i0, a))', 'seed ', seed, ': ', cuts, ' cuts, ', losses, ' losses, ', uploads, ' lists, ', refused, &
     ' refused, ', cold, ' cold, ', puts, ' objects, ', most_there, ' blocks at most'
 contains
+  subroutine alone(send, regions)
+    interface
+      recursive subroutine send()
+      end subroutine send
+    end interface
+    integer, intent(in) :: regions
+    if (regions >= 0) call send()
+  end subroutine alone
+
   subroutine fail(text)
     character(len=*), intent(in) :: text
     print '(a, i0, a, i0, 2a)', 'FAILS seed ', seed, ' step ', step, ': ', text
@@ -70,7 +79,7 @@ contains
       call read_some()
     else if (n < 980) then
       is_first = .true.
-      call upload_all(is_done)
+      call upload_all(is_done, alone)
       if (is_dead) call come_back()
     else if (n < 984) then
       is_down = .not. is_down
@@ -304,7 +313,7 @@ contains
     call check_all()
     call write_start(0)
     do i = 1, 20
-      call upload_all(is_right)
+      call upload_all(is_right, alone)
     end do
     if (.not. is_right) call fail('a new device cannot go on')
     call exchange_device()
@@ -312,7 +321,7 @@ contains
     now = old
     call write_start(0)
     do i = 1, 20
-      call upload_all(is_right)
+      call upload_all(is_right, alone)
       if (is_right) call fail('two devices write the same objects')
     end do
   end subroutine check_owner

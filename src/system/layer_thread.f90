@@ -13,7 +13,13 @@ module layer_thread
   public :: start_uploads, stop_uploads, finish_upload
 
   integer(int64), parameter :: much = 16777216_int64, second = 1000000000_int64, often = 60*second, longest_pause = 60*second
+  integer, parameter :: most_threads = 8             ! a long line carries more over several connections. Some stay for readers
   type(background_t) :: background
+  abstract interface
+    recursive subroutine send_work()
+    end subroutine send_work
+  end interface
+  procedure(send_work), pointer :: send_now => null()
   logical, volatile :: shall_stop = .false.
   integer(int64) :: begun = 0, saved = 0             ! number of the last upload, and of the last one that succeeded
 
@@ -49,7 +55,7 @@ contains
       call hold()
       begun = begun + 1
       call release()
-      call upload_all(is_done)
+      call upload_all(is_done, crew)
       call hold()
       if (is_done) saved = begun
       call release()
@@ -60,6 +66,34 @@ contains
     end do
     if (.false.) print *, transfer(context, 0_int64)
   end subroutine work
+
+  subroutine crew(send, regions)       ! this thread and others
+    interface
+      recursive subroutine send()
+      end subroutine send
+    end interface
+    integer, intent(in) :: regions
+    type(background_t) :: helper(most_threads - 1)
+    type(status_t) :: status
+    integer :: i, count
+    send_now => send
+    count = 0
+    do i = 1, min(most_threads, regions) - 1
+      call background_start(helper(i), help, c_null_ptr, status)
+      if (.not. status%ok()) exit      ! fewer do it too
+      count = i
+    end do
+    call send()
+    do i = 1, count
+      call background_wait(helper(i))
+    end do
+  end subroutine crew
+
+  recursive subroutine help(context)
+    type(c_ptr), intent(in) :: context
+    associate (unused => context); end associate
+    call send_now()
+  end subroutine help
 
   subroutine finish_upload(is_done)    ! by an upload that begins after this call
     logical, intent(out) :: is_done
