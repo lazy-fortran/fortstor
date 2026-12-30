@@ -17,12 +17,13 @@ State: the library works on a bare disk and in one file on Linux. A store is enc
 | `layers.f90` | large maps with many changes at random keys |
 | `sorted_runs.f90`, `merges.f90`, `index_files.f90` | the index on the disk, from a hash to its place |
 | `packs.f90`, `regions.f90` | where packs stand on the disk |
-| `frames.f90` | records that are compressed together. The program supplies the module `compression`: `src/linux` has Zstandard, `fortos` none |
+| `frames.f90` | records that are compressed together. The program supplies the module `compression`: `src/system` has Zstandard, `fortos` none |
+| `system/s3.f90` | objects in a bucket of an S3 server: read, write, remove, list |
 | `blocks.f90`, `writing.f90` | reading and writing of envelopes, and the blocks read last |
 | `key_pages.f90`, `argon2.f90` | the key under a password and a recovery key |
 | `envelopes.f90`, `gcm.f90` | encryption |
 
-Programs for Linux take it as a package of fpm and call `open_disk(path, size, is_done)` of [`store_disk`](src/linux/linux_disk.f90) first.
+Programs for Linux, macOS and Windows take it as a package of fpm and call `open_disk(path, size, is_done)` of [`store_disk`](src/system/store_file.f90) first.
 [`app/stress.f90`](app/stress.f90) shows this and measures it: `fpm run --profile release -- FILE GIB write 1000000`.
 
 The core is written in [F1](https://github.com/lazy-fortran/ffc/blob/main/docs/f1.md) and has one store per program. FortOS supplies the module `store_disk` with the disk and random numbers,
