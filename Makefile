@@ -7,7 +7,7 @@ $(info removed module files of other builds: $(STRAY))
 $(shell rm -f $(STRAY))
 endif
 
-FORTOS_COMMIT := aeebd4d9332d7ff9e2be20a38ee1d906702ffe8b
+FORTOS_COMMIT := 2e3e24f6a648faa754ca3032650c5716e00e2c0b
 FORTOS := build/fortos-$(FORTOS_COMMIT)
 CHAIN := $(FORTOS)/build/x86_64
 B := build/test
