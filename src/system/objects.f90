@@ -5,6 +5,7 @@ module objects
   use fortstd_parallel, only: lock_t, bell_t, lock_take, lock_give, bell_wait, bell_ring
   use fortstd_status, only: status_t, STD_ERR_NOT_FOUND
   use fortstd_string, only: string_list_t
+  use fortstd_system, only: time_steady
   use s3, only: s3_bucket, s3_open, s3_get, s3_put, s3_remove, s3_list
   implicit none
   private
@@ -14,7 +15,8 @@ module objects
   integer, parameter :: object_there = 0, object_missing = 1, object_failed = 2, connections = 16
   type(s3_bucket), target :: bucket(connections)
   logical :: is_taken(connections) = .false.
-  logical, protected :: is_answering = .true.        ! the bucket did what the last request asked
+  logical, protected :: is_answering = .true.        ! the bucket did what a request asked, and none that began later has failed
+  integer(int64) :: begun(connections) = 0, last_answer = 0
   type(lock_t) :: lock
   type(bell_t) :: bell
   character(len=:), allocatable :: prefix
@@ -45,6 +47,7 @@ contains
       call bell_wait(bell, lock)
     end do
     is_taken(i) = .true.
+    begun(i) = time_steady()
     call lock_give(lock)
   end subroutine take
 
@@ -52,7 +55,12 @@ contains
     integer, intent(in) :: i
     type(status_t), intent(in) :: status
     call lock_take(lock)
-    is_answering = status%ok() .or. status%code == STD_ERR_NOT_FOUND
+    if (status%ok() .or. status%code == STD_ERR_NOT_FOUND) then
+      is_answering = .true.
+      last_answer = time_steady()
+    else if (begun(i) > last_answer) then            ! else it tells about a time before that answer
+      is_answering = .false.
+    end if
     is_taken(i) = .false.
     call bell_ring(bell)
     call lock_give(lock)
