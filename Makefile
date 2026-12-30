@@ -92,8 +92,9 @@ test-file:                             # the store in a file of Linux, as other 
 	bash test/file.sh
 
 test-s3: test-file                     # after it, since both use the build folder of fpm
-	rm -f build/s3-port; python3 test/s3/server.py > build/s3-port & server=$$!; trap 'kill $$server' EXIT; \
-	until [ -s build/s3-port ]; do sleep 0.1; done; fpm test s3 --profile release -- $$(cat build/s3-port)
+	rm -f build/s3-port build/s3-frozen; python3 test/s3/server.py > build/s3-port & server=$$!; trap 'kill $$server $$frozen' EXIT; \
+	until [ -s build/s3-port ]; do sleep 0.1; done; python3 test/s3/frozen.py $$(cat build/s3-port) > build/s3-frozen & frozen=$$!; \
+	until [ -s build/s3-frozen ]; do sleep 0.1; done; fpm test s3 --profile release -- $$(cat build/s3-port build/s3-frozen)
 
 test-layered: test-s3                  # the store in a bucket, with a small file above it
 	bash test/layered/bucket.sh

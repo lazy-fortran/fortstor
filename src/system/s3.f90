@@ -3,8 +3,8 @@
 module s3
   use, intrinsic :: iso_fortran_env, only: int64
   use fortstd_hash, only: sha256_string
-  use fortstd_status, only: status_t, status_fail, STD_ERR_ARGUMENT, STD_ERR_DENIED, STD_ERR_FORMAT, STD_ERR_IO, STD_ERR_NOT_FOUND, &
-                            STD_ERR_UNSUPPORTED
+  use fortstd_status, only: status_t, status_fail, STD_ERR_ARGUMENT, STD_ERR_BUSY, STD_ERR_DENIED, STD_ERR_FORMAT, STD_ERR_IO, &
+                            STD_ERR_NOT_FOUND, STD_ERR_UNSUPPORTED
   use fortstd_string, only: string_list_t
   use fortstd_system, only: time_now, time_sleep
   use fortstd_xml, only: xml_doc_t, xml_parse, xml_child, xml_next, xml_content, xml_is
@@ -28,6 +28,7 @@ module s3
   character(len=*), parameter :: signed_range = 'host;range;x-amz-content-sha256;x-amz-date'
   character(len=*), parameter :: space = 'http://s3.amazonaws.com/doc/2006-03-01/'
   integer(int64), parameter :: first_pause = 100000000_int64, connect_limit = 5000000000_int64
+  integer(int64), parameter :: idle_limit = 20000000000_int64            ! without any byte. Then another gateway is asked
 
   integer, volatile :: preferred = 1   ! gateway that nobody has seen failing since the others. All connections use the same
 
@@ -83,6 +84,7 @@ contains
     call url_host(parts%host, parts%port, b%host)
     call client_open(b%client, parts%host, parts%port)
     b%client%connect_limit = connect_limit
+    b%client%idle_limit = idle_limit
   end subroutine use_gateway
 
   subroutine s3_get(b, object, body, status, first, last)        ! all of it, or the bytes from first to last, which count from 0
@@ -197,7 +199,7 @@ contains
         if (answer%status < 500 .and. answer%status /= 429) exit
       end if
       call client_close(b%client)
-      if (attempt == 1 .and. .not. status%ok() .and. is_reused) cycle            ! the server has closed a connection that rested
+      if (attempt == 1 .and. .not. status%ok() .and. is_reused .and. status%code /= STD_ERR_BUSY) cycle  ! closed while it rested
       if (mod(preferred - 1, gateways(b)) + 1 == b%gateway) preferred = mod(b%gateway, gateways(b)) + 1
       if (attempt >= gateways(b) .and. attempt < b%attempts) call time_sleep(pause)
       if (attempt >= gateways(b)) pause = 2*pause
