@@ -1,0 +1,46 @@
+! Zstandard by fortzip. The level can be changed at any time, since every level is read in the same way
+module compression
+  use, intrinsic :: iso_fortran_env, only: int8, int64
+  use, intrinsic :: iso_c_binding, only: c_loc, c_f_pointer
+  use fortzip, only: zstd_compress_into, zstd_decompress_into, zstd_write_work_t, zstd_read_work_t, ZIP_OK
+  implicit none
+  private
+  public :: compress, expand, compression_level
+
+  integer :: compression_level = 3     ! 0: as it is, otherwise 1 to 9
+  type(zstd_write_work_t) :: write_work
+  type(zstd_read_work_t) :: read_work
+
+contains
+
+  subroutine compress(bytes, goal, length)           ! length 0: they would shrink by less than an eighth and stay as they are
+    character(len=1), intent(in), target, contiguous :: bytes(:)
+    character(len=1), intent(inout), target, contiguous :: goal(:)
+    integer, intent(out) :: length
+    integer(int8), pointer, contiguous :: from(:), to(:)
+    integer(int64) :: n
+    integer :: status, most
+    length = 0
+    most = min(size(goal), size(bytes) - size(bytes)/8)
+    if (compression_level == 0 .or. most < 16) return
+    call c_f_pointer(c_loc(bytes), from, [size(bytes)])
+    call c_f_pointer(c_loc(goal), to, [most])
+    call zstd_compress_into(from, to, n, status, write_work, compression_level, .false.)
+    if (status == ZIP_OK) length = int(n)            ! without its own check, since the envelope has one
+  end subroutine compress
+
+  subroutine expand(bytes, goal, is_done)
+    character(len=1), intent(in), target, contiguous :: bytes(:)
+    character(len=1), intent(inout), target, contiguous :: goal(:)
+    logical, intent(out) :: is_done
+    integer(int8), pointer, contiguous :: from(:), to(:)
+    integer(int64) :: n
+    integer :: status
+    is_done = size(bytes) > 0
+    if (.not. is_done) return
+    call c_f_pointer(c_loc(bytes), from, [size(bytes)])
+    call c_f_pointer(c_loc(goal), to, [size(goal)])
+    call zstd_decompress_into(from, to, n, status, read_work)
+    is_done = status == ZIP_OK .and. n == size(goal)
+  end subroutine expand
+end module compression

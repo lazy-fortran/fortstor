@@ -92,11 +92,22 @@ contains
       call turn(x)
     end do
     n = length/2 + int(mod(ishft(x, -8), int(length + 1, int64)))
-    do k = 1, n, 8
+    do k = 1, n, 16                    ! letters, so that it can be compressed to about half
       call turn(x)
-      call put_number(b, k, x)
+      call put_letters(k, x)
     end do
   end subroutine make_content
+
+  subroutine put_letters(k, x)
+    integer, intent(in) :: k
+    integer(int64), intent(in) :: x
+    character(len=16), parameter :: letters = 'etaoinshrdlucmf '
+    integer :: i, n
+    do i = 0, 15
+      n = int(iand(ishft(x, -4*ieor(i, 1)), 15_int64)) + 1
+      b(k + i) = letters(n:n)
+    end do
+  end subroutine put_letters
 
   subroutine turn(x)                   ! Marsaglia, Xorshift RNGs (2003)
     integer(int64), intent(inout) :: x

@@ -13,7 +13,7 @@ State: draft. [`test/format.py`](test/format.py) writes and reads this format an
 | Damage is noticed, never returned as data | a check for each block of 64 KiB |
 | Encryption covers everything except sizes and times of files | one [envelope](#envelope) for all parts |
 | A removed key differs from one that never existed | entry `removed` in maps and changes |
-| Simple to read | integers of 8 bytes, no compression, no alternatives |
+| Simple to read | integers of 8 bytes, one way for each thing |
 
 ## Notation
 
@@ -97,14 +97,22 @@ The hash of the whole value is computed when it is stored and compared again whe
 
 ## Pack
 
-The content of a pack are the records one after another, each starting at a multiple of 8, and at the end the table, the number of the last change before the pack and the number of entries.
+The content of a pack are frames one after another, then the table, the number of the last change before the pack, the number of bytes in the records of all frames and the number of entries.
+
+**Frame.** It starts at a multiple of 8 with the size of its records and the size they have in the pack, 4 bytes each. If both are equal, the records follow as they are, otherwise as one frame of Zstandard
+([RFC 8878](https://www.rfc-editor.org/rfc/rfc8878)). The records stand one after another, each starting at a multiple of 8. A frame ends with the record that reaches 32 KiB, so small values are compressed together and a reader needs only one frame for each.
 
 | Bytes | Entry of a table |
 |---|---|
 | 0-31 | hash of the value |
-| 32-39 | position in the content of the pack |
-| 40-47 | size of the record |
-| 48-55 | kind: 1 the bytes themselves, 2 list of pieces |
+| 32-39 | kind: 1 the bytes themselves, 2 list of pieces |
+| 40-47 | place |
+
+| Bits | Place |
+|---|---|
+| 0-25 | size of the record |
+| 26-38 | its position in the records of the frame, divided by 8 |
+| 39-61 | position of the frame in the content of the pack, divided by 8 |
 
 A pack is written once and never changed. After a [cleaning](#removal-of-values) old packs may still hold copies of values. The copy in the pack with the largest number of a change is the present one.
 
@@ -116,8 +124,7 @@ The index leads from the hash of a value to its place. It is a set of *runs*. A 
 |---|---|
 | 0-23 | the first 24 bytes of the hash |
 | 24-31 | number of the pack times 8 plus kind. 0: the value is gone |
-| 32-35 | position in the content of the pack |
-| 36-39 | size of the record |
+| 32-39 | place, as in the table of a [pack](#pack) |
 
 Entries are sorted by their bytes 0-7, 8-15 and 16-23 as three numbers without sign.
 
@@ -139,7 +146,7 @@ old ones. A search goes through the levels from 1 on, in each from the newest ru
 Part 1 has 48 bytes for each level: the number of runs, 1 if runs 1 to 4 are being merged, entries that are still to be merged now, and the bound (24 bytes). Then follow 9 runs for each level, of which the last is the new one of a merge. A run is the
 number of its files and for each file hash, address, number of entries and the first 24 bytes of the last hash (72 bytes).
 
-Part 2 has hash and address of each page with packs (40 bytes). A page has 1024 entries of 48 bytes, the last one may have fewer: hash of the pack, its address, size of its content. Pack `p` is entry `p - 1` counted over all pages. Size 0: there is no such pack.
+Part 2 has hash and address of each page with packs (40 bytes). A page has 1024 entries of 48 bytes, the last one may have fewer: hash of the pack, its address, size of its content (4 bytes), size of its records (4 bytes). Pack `p` is entry `p - 1` counted over all pages. Size 0: there is no such pack.
 
 The whole index can be made again from the packs.
 
@@ -199,7 +206,7 @@ The items follow, each starting at a multiple of 8 with its kind and the size of
 | Kind | Rest |
 |---|---|
 | 1 value | the bytes. Small values need no pack at first |
-| 2 pack is there | hash of the pack, its address, size of its content. All values of the changes before that are in no pack are in this one |
+| 2 pack is there | hash of the pack, its address, size of its content (4 bytes), size of its records (4 bytes). All values of the changes before that are in no pack are in this one |
 | 3 pack is gone | hash of the pack |
 | 4 name | one entry in the form of a map. Inline: kind of what it names (8 bytes: 1 value, 2 map, 3 [folder](#folder)) and hash. `removed`: nothing follows the key |
 | 5 the log goes on | [address](#bare-disk) of the next change, only on a bare disk |
@@ -327,8 +334,6 @@ and compares what a reader finds. Measured there:
 - Measure sizes of blocks, pieces and nodes with real data before version 1 is fixed.
 - The key of a domain under a security key or a chip, and in a store of files.
 - Proof that a store was not set back to an older state: the latest number, signed, at a second place.
-- Compression: one more kind of record in a table, with the size of the value and its compressed bytes. The name stays the hash of
-  the value as it is, so equal parts are still found, and the compressed bytes are sealed like all others.
 - Values above 1.6 TB, whose list of pieces does not fit into one pack.
 - The hash of one large value uses one core, about 2 GB/s.
 - Several places: home of a name, branches, copies and parity of packs.

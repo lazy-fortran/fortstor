@@ -16,6 +16,7 @@ State: the library works on a bare disk and in one file on Linux. A store is enc
 | `maps.f90`, `values.f90` | sorted maps and values, each found by its hash |
 | `sorted_runs.f90`, `merges.f90`, `index_files.f90` | the index on the disk, from a hash to its place |
 | `packs.f90`, `regions.f90` | where packs stand on the disk |
+| `frames.f90` | records that are compressed together. The program supplies the module `compression`: `src/linux` has Zstandard, `fortos` none |
 | `blocks.f90`, `writing.f90` | reading and writing of envelopes, and the blocks read last |
 | `key_pages.f90`, `argon2.f90` | the key under a password and a recovery key |
 | `envelopes.f90`, `gcm.f90` | encryption |

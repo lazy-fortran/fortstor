@@ -10,6 +10,7 @@ auto-tests = false
 
 [dependencies]
 fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "71d883d92be0ac5db6ecdef04b25128ebfe08c04" }
+fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "594f94881c50ec40ad56361951911e97b304f6cc" }
 
 [[executable]]
 name = "fortstor-stress"

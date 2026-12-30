@@ -102,18 +102,28 @@ Only the copies that can fail apart count. Two folders on one disk are one, and 
 
 ## Large vaults
 
-*The index is there, the rest is planned.* The first large user has more than 100 million web pages, most of them a few KiB long.
+The first large user has more than 100 million web pages, most of them a few KiB long.
 
 | Need | Way |
 |---|---|
 | 10 billion contents in a vault | the index is a set of sorted runs on the disk that are merged in levels, see [Index](FORMAT.md#index) |
-| many small contents | those stored together are compressed together with Zstandard from [fortzip](https://github.com/lazy-fortran/fortzip) in blocks that can be read alone. The hash is that of the original bytes. What does not shrink stays as it is |
+| many small contents | those stored together are compressed together with Zstandard from [fortzip](https://github.com/lazy-fortran/fortzip) in [frames](FORMAT.md#pack) of 32 KiB that can be read alone. The hash is that of the original bytes. What does not shrink stays as it is |
 | many changes at random keys | recent changes to a map are kept in small sorted runs and merged later, so that a change does not rewrite a path from leaf to root |
 | versions of an entry | keys that end with a time. Equal contents are stored once |
 | room without rewriting | originals and results that can be computed again lie in separate packs. A full device drops whole packs of results, and originals that have a copy below |
 | memory | the index stays on disk. Memory holds blocks read recently, the entries that no index file has yet and filters of the index files, all within a fixed budget |
 | several stores | everything that belongs to an open store lies in one record, so that a program opens as many as it needs |
 | deletion that has to be complete | a content removed for good leaves all packs on all devices within a time that the vault states |
+
+*Done: index, compression.* 9,000 web pages of 8.4 KiB on average shrink like this at level 3 of Zstandard:
+
+| Compressed together | Factor |
+|---|---|
+| each page alone | 2.97 |
+| 16 KiB | 3.15 |
+| 32 KiB | 3.19 |
+| 64 KiB | 3.23 |
+| 1 MiB | 3.39 |
 
 Each way is measured with 100 million entries before the format takes it in. The index with 100 million entries, without encryption, on an SSD:
 

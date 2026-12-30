@@ -184,7 +184,8 @@ contains
       is_going(r) = .false.
     end do
     do i = 1, pack_count
-      if (p(i)%address > 0) call fill_region(p(i)%address, p(i)%alive)
+      if (p(i)%address == 0) cycle     ! alive counts records before they were compressed
+      call fill_region(p(i)%address, min(int(p(i)%size, int64), p(i)%alive*p(i)%size/max(1, p(i)%records)))
     end do
     do i = 1, size(values_index%r)
       do j = values_index%r(i)%first, values_index%r(i)%first + values_index%r(i)%count - 1
@@ -255,7 +256,8 @@ contains
       if (is_done) call read_pack_entry(n, at + (i - 1)*pack_entry, hash, entry, is_done)
       if (is_done) call find_value(hash, place, is_done)
       if (.not. is_done) return
-      if (place%kind == 0 .or. place%pack /= n .or. place%position /= entry%position) cycle      ! it stands somewhere else
+      if (place%kind == 0 .or. place%pack /= n) cycle             ! it stands somewhere else
+      if (place%frame /= entry%frame .or. place%position /= entry%position) cycle
       if (mark_of(hash) > 0) then
         call move_value(hash, place, is_done)
       else

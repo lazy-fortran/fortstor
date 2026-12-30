@@ -8,12 +8,13 @@ module packs
   use writing, only: write_envelope, trouble
   implicit none
   private
-  public :: pack, p, pack_count, open_packs, forget_packs, add_pack, drop_pack, read_pack, page_count, page_limit, page_address, &
-            write_pages, read_page, put_pages, page_entry
+  public :: pack, p, pack_count, open_packs, forget_packs, add_pack, drop_pack, pack_sizes, read_pack, page_count, page_limit, &
+            page_address, write_pages, read_page, put_pages, page_entry
 
   type :: pack
     integer(int64) :: address          ! 0: there is no pack with this number
     integer :: size                    ! of the content
+    integer :: records                 ! bytes of them before they were compressed
     integer :: next                    ! free number
     integer(int64) :: alive            ! bytes that something leads to, see cleaning.f90
     character(len=1) :: hash(32)       ! of the whole envelope
@@ -56,9 +57,9 @@ contains
     r = (pack_count + in_page - 1)/in_page
   end function page_count
 
-  subroutine add_pack(address, length, hash, n)      ! n is 0 if there are too many
+  subroutine add_pack(address, length, records, hash, n)      ! n is 0 if there are too many
     integer(int64), intent(in) :: address
-    integer, intent(in) :: length
+    integer, intent(in) :: length, records
     character(len=1), intent(in) :: hash(:)
     integer, intent(out) :: n
     n = free_number
@@ -71,10 +72,17 @@ contains
     end if
     p(n)%address = address
     p(n)%size = length
+    p(n)%records = records
     p(n)%alive = 0
     call copy_part(hash, 1, p(n)%hash, 1, 32)
     is_changed((n - 1)/in_page + 1) = .true.
   end subroutine add_pack
+
+  function pack_sizes(n) result(r)     ! as pages and changes tell them
+    integer, intent(in) :: n
+    integer(int64) :: r
+    r = ior(int(p(n)%size, int64), ishft(int(p(n)%records, int64), 32))
+  end function pack_sizes
 
   subroutine drop_pack(n)              ! no value has its number any more
     integer, intent(in) :: n
@@ -109,7 +117,7 @@ contains
         at = (k - 1)*entry_size
         call copy_part(p(n)%hash, 1, page, at + 1, 32)
         call put_number(page, at + 33, p(n)%address)
-        call put_number(page, at + 41, int(p(n)%size, int64))
+        call put_number(page, at + 41, pack_sizes(n))
       end do
       address = -1
       n = min(in_page, pack_count - (i - 1)*in_page)
@@ -136,7 +144,7 @@ contains
     logical, intent(out) :: is_done
     type(envelope) :: e
     integer :: i, k, n, at, count
-    integer(int64) :: length
+    integer(int64) :: length, records
     i = page_count() + 1
     is_done = i <= page_limit
     if (is_done) call read_envelope(number_at(line, 33), kind_packs, e, page, is_done)
@@ -149,10 +157,12 @@ contains
       n = (i - 1)*in_page + k
       at = (k - 1)*entry_size
       p(n)%address = number_at(page, at + 33)
-      length = number_at(page, at + 41)
-      is_done = p(n)%address >= 0 .and. length >= 0 .and. length <= largest_content
+      length = iand(number_at(page, at + 41), 4294967295_int64)
+      records = ishft(number_at(page, at + 41), -32)
+      is_done = p(n)%address >= 0 .and. length <= largest_content .and. records <= largest_content
       if (.not. is_done) return
       p(n)%size = int(length)
+      p(n)%records = int(records)
       p(n)%alive = 0
       call copy_part(page, at + 1, p(n)%hash, 1, 32)
       if (p(n)%address > 0) cycle
