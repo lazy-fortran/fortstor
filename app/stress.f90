@@ -269,7 +269,7 @@ contains
           if (is_found(k) .and. .not. is_open(k)) call open_one((i + k)*count, x(k), opener, is_open(k))
         end do
         if (all(is_open)) exit
-        call load_parcels(x, is_found .and. .not. is_open, opener)
+        call load_parcels(x, is_found .and. .not. is_open, .true., opener)
       end do
       call system_clock(ticks)
       seconds = seconds + ticks - begin

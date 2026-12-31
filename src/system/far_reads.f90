@@ -25,13 +25,15 @@ module far_reads
     private
     type(span), allocatable :: spans(:)
     integer :: count = 0
+    logical :: is_patient = .false.
   end type far_bytes
 
 contains
 
-  subroutine load_far(far, at, length)               ! all at the same time. What cannot be had now is missing in copy_far
+  subroutine load_far(far, at, length, is_patient)   ! all at the same time. What cannot be had now is missing in copy_far
     type(far_bytes), intent(out), target :: far
     integer(int64), intent(in) :: at(:), length(:)   ! each in one region
+    logical, intent(in) :: is_patient                ! as in objects
     integer(int64) :: first, behind
     integer :: order(size(at)), i, n
     logical :: is_near
@@ -57,6 +59,7 @@ contains
     end do
     allocate (far%spans(n)%bytes(behind - first))
     far%count = n
+    far%is_patient = is_patient
     call parallel_do(load_one, int(n, int64), n, c_loc(far), waiting=.true.)
   end subroutine load_far
 
@@ -72,7 +75,7 @@ contains
       call hold()
       state = region(s%at/part_bytes + 1)
       call release()
-      call fetch(state, mod(s%at, part_bytes), s%bytes, s%is_right, is_patient=.true.)
+      call fetch(state, mod(s%at, part_bytes), s%bytes, s%is_right, far%is_patient)
     end associate
   end subroutine load_one
 

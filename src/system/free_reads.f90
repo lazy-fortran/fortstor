@@ -103,9 +103,9 @@ contains
     is_done = are_equal(hash, x%hash)
   end subroutine open_parcel
 
-  subroutine load_parcels(x, is_wanted, o)           ! their frames, as far as they are known. A long one may need a second time
+  subroutine load_parcels(x, is_wanted, is_patient, o)           ! their frames, as far as they are known. A long one may need a second time
     type(parcel), intent(in) :: x(:)
-    logical, intent(in) :: is_wanted(:)
+    logical, intent(in) :: is_wanted(:), is_patient  ! as in objects
     type(parcel_opener), intent(inout) :: o
     integer(int64) :: at(2*size(x)), length(2*size(x))
     integer :: i, n, behind, first, bytes
@@ -124,7 +124,7 @@ contains
       at(n) = x(i)%address + first
       length(n) = bytes
     end do
-    call load_far(o%far, at(:n), length(:n))
+    call load_far(o%far, at(:n), length(:n), is_patient)
   end subroutine load_parcels
 
   subroutine place_in_pack(x, behind, first, bytes)  ! of the whole blocks from its frame to this place in the content
