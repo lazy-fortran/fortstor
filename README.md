@@ -28,7 +28,7 @@ Programs for Linux, macOS and Windows take it as a package of fpm and call `open
 
 The address of a bucket may name several gateways to it, and the next one is used if one does not answer. A program with several threads reads by [`cold_reads`](src/system/cold_reads.f90), so that nobody waits for the bucket with the lock of the store. Requests of which nobody waits for the answer spare the servers: at most 32 are on their way, half as many when an answer takes more than a second, and [slowly more](src/system/request_pace.f90) afterwards.
 
-The core is written in [F1](https://github.com/lazy-fortran/ffc/blob/main/docs/f1.md) and has one store per program. FortOS supplies the module `store_disk` with the disk and random numbers,
+The core is written in [F1](https://github.com/lazy-fortran/ffc/blob/main/docs/f1.md) and has one store per program. FortOS supplies the module `store_disk` with the disk, random numbers and what happens to memory that the store needs no longer,
 [`test/disk_in_memory.f90`](test/disk_in_memory.f90) is an example. `processor_x86_64.a2` makes use of the instructions of the processor for encryption, `processor_none` does without.
 
 ```sh

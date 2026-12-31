@@ -2,7 +2,7 @@
 ! start records. Sources: FORMAT.md, RFC 9106 (Argon2).
 module key_pages
   use, intrinsic :: iso_fortran_env, only: int64
-  use store_disk, only: read_disk, write_disk, flush_disk, random_bytes
+  use store_disk, only: read_disk, write_disk, flush_disk, random_bytes, give_back_numbers
   use byte_numbers, only: number_at, put_number, copy_part, clear_part
   use regions, only: region_size
   use envelopes, only: unit
@@ -58,6 +58,7 @@ contains
     call copy_part(b, 1, page, at + 25, 28)
     call take_memory(memory_blocks)
     call derive_key(secret, length, page(at + 25:at + 40), passes, memory_blocks, memory, strong)
+    call give_back_numbers(memory)
     call start_gcm(k, strong)
     call copy_part(key, 1, sealed, 1, 32)
     call seal_bytes(k, page(at + 41:at + 52), page(at + 1:at + 64), sealed, tag)
@@ -117,6 +118,7 @@ contains
       if (.not. is_valid) cycle
       call take_memory(int(blocks_there))
       call derive_key(secret, length, page(at + 25:at + 40), int(passes_there), int(blocks_there), memory, strong)
+      call give_back_numbers(memory)
       call start_gcm(k, strong)
       call copy_part(page, at + 65, sealed, 1, 32)
       call open_bytes(k, page(at + 41:at + 52), page(at + 1:at + 64), sealed, page(at + 97:at + 112), is_valid)

@@ -1,7 +1,7 @@
 ! Writing envelopes, and what went wrong. After trouble nothing is written any more until the store is opened again.
 module writing
   use, intrinsic :: iso_fortran_env, only: int64
-  use store_disk, only: read_disk, write_disk, flush_disk, random_bytes
+  use store_disk, only: read_disk, write_disk, flush_disk, random_bytes, give_back
   use byte_numbers, only: get_hash, copy_part
   use envelopes, only: envelope, seal_envelope, stored_size
   use regions, only: take_place
@@ -12,6 +12,7 @@ module writing
             change_number
 
   integer, parameter :: trouble_disk = 1, trouble_full = 2, trouble_damage = 3
+  integer, parameter :: large = 262144 ! bytes that are worth giving back
   integer :: trouble = 0
   integer(int64) :: change_number = 0  ! of the last change, see store.f90
   character(len=1), allocatable :: stored(:)         ! an envelope as the disk gets it
@@ -46,6 +47,7 @@ contains
     call forget_place(address, length)
     call write_disk(address, stored(1:length), is_done)
     if (.not. is_done) trouble = trouble_disk
+    if (length > large) call give_back(stored)
   end subroutine write_envelope
 
   subroutine wait_for_disk()           ! until what was written before survives a power cut
