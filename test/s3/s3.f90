@@ -161,6 +161,15 @@ contains
       call check(time_steady() - start > 15000000000_int64, 'the frozen gateway was not asked')
     end do
     call check(body == large, 'bytes of a large object')
+    ! frozen is the gateway that stops each answer, and it is asked first again
+    gateways = 'http://127.0.0.1:'//trim(frozen)//' http://127.0.0.1:'//trim(url)
+    call s3_open(b, gateways, 'pages', 'default', 'some-key', secret, status)
+    start = time_steady()
+    call s3_get(b, 'large', body, status, 5_int64, 200004_int64)
+    print '(a, f0.1)', 'seconds for a part: ', 1d-9*(time_steady() - start)
+    call check(status%ok() .and. body == large(6:200005), 'a part of a large object')
+    call check(time_steady() - start > 3*second, 'the first gateway was not asked')
+    call check(time_steady() - start < 8*second, 'the time until a part is asked for again')
   end subroutine check_frozen
 
   subroutine check(is_right, what)
