@@ -8,9 +8,10 @@ module blocks
   implicit none
   private
   public :: open_blocks, forget_blocks, forget_place, set_domain_key, domain_key, read_part, read_header, read_envelope, &
-            chunk_size, read_chunk, keep_chunk, place_of_part, keep_part, is_readable
+            chunk_size, read_chunk, keep_chunk, slot_count, place_of_part, keep_part, is_readable
 
-  integer, parameter :: slot_count = 67108864/block_size, run_limit = 1048576/block_size, envelope_slots = 256
+  integer, parameter :: run_limit = 1048576/block_size, envelope_slots = 256
+  integer :: slot_count = 67108864/block_size        ! blocks in memory. Less may be set before the start, at least 1024 for the largest frame
   integer, parameter :: chunk_size = block_size      ! of a frame that was expanded, see frames.f90
   integer(int64), parameter :: chunk_limit = 8388608/block_size         ! more than the chunks of a frame
   character(len=1) :: domain_key(32)
