@@ -17,7 +17,8 @@ program test_store
   use store, only: make_store, find_version, open_store, commit, sum_up
   use recovery, only: recover_store
   use cleaning, only: begin_cleaning, keep_value, end_round, give_up_cleaning, restart
-  use regions, only: free_regions, room_left, region_size, take_region, continue_behind, for_packs, for_index, &
+  use regions, only: free_regions, room_left, region_size, hold_region, let_go, take_region, &
+                     continue_behind, for_packs, for_index, &
                      region_of, is_being_written
   use checks, only: check, note
   implicit none
@@ -78,6 +79,8 @@ program test_store
   if (can_seal() == 1) call clean_folders()
   if (can_seal() == 1) call break_off()
   call note('  folders after cleaning')
+  call hold()
+  call note('  a region for the host')
   if (can_seal() == 1) call add_many()
   call note('  more values than the log may tell')
   call write_twice()
@@ -385,6 +388,32 @@ contains
     time = time + 1
     call commit(time, is_done)
   end subroutine clean_folders
+
+  subroutine hold()                    ! nobody else gets the region, also after a cleaning has counted anew. Then it is free again
+    integer(int64) :: held, other
+    integer :: before, count
+    logical :: is_done
+    call leave_room()
+    before = free_regions
+    call hold_region(held)
+    call check(held > 0 .and. free_regions == before - 1, 'a region for the host')
+    call waste(10)
+    time = time + 1
+    call clean(no_hash, 0, time, is_done)
+    call check(is_done, 'cleaning beside it')
+    count = 0
+    do
+      call take_region(other)
+      if (other < 0) exit
+      count = count + 1
+      call check(other /= held, 'it belongs to the host alone')
+    end do
+    call check(count > 0 .and. free_regions == 0, 'all others are taken')
+    call let_go(held)
+    call take_region(other)
+    call check(other == held, 'the region is free again')
+    call open_again(usual)
+  end subroutine hold
 
   subroutine break_off()               ! the host gives up after values have moved
     logical :: is_done, is_over
