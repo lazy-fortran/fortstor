@@ -30,6 +30,9 @@ module s3
   character(len=*), parameter :: space = 'http://s3.amazonaws.com/doc/2006-03-01/'
   integer(int64), parameter :: first_pause = 100000000_int64, connect_limit = 5000000000_int64
   integer(int64), parameter :: idle_limit = 20000000000_int64            ! without any byte. Then another gateway is asked
+  ! Somebody waits for a part of an object, and it seldom takes a second. It is asked for once more so soon, not more often, since
+  ! a server that has much to do gets all of these again
+  integer(int64), parameter :: first_idle_limit = 4000000000_int64
 
   integer, volatile :: preferred = 1   ! gateway that nobody has seen failing since the others. All connections use the same
 
@@ -93,7 +96,6 @@ contains
     call client_open(b%client, parts%host, parts%port)
     b%client%is_over => b%is_over
     b%client%connect_limit = connect_limit
-    b%client%idle_limit = idle_limit
   end subroutine use_gateway
 
   subroutine s3_get(b, object, body, status, first, last)        ! all of it, or the bytes from first to last, which count from 0
@@ -202,6 +204,8 @@ contains
     do attempt = 1, b%attempts
       is_reused = b%client%is_open
       if (.not. is_reused) call use_gateway(b, preferred, next)
+      b%client%idle_limit = idle_limit
+      if (attempt == 1 .and. range /= '') b%client%idle_limit = first_idle_limit
       call prepare(b, method, object, query, range, body, request)
       call client_ask(b%client, request, answer, status, b%limit)
       if (status%ok()) then
