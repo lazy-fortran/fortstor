@@ -14,11 +14,12 @@ module s3
   use envelopes, only: authenticate
   implicit none
   private
-  public :: s3_bucket, s3_open, s3_get, s3_put, s3_remove, s3_list, s3_signature, date_text
+  public :: s3_bucket, s3_open, s3_end_with, s3_get, s3_put, s3_remove, s3_list, s3_signature, date_text
 
   type :: s3_bucket                    ! one connection, for one thread
     character(len=:), allocatable, private :: name, region, key, secret, host, urls
     type(web_client_t), private :: client
+    logical, pointer, private :: is_over => null()   ! see s3_end_with
     integer, private :: gateway = 0    ! that is used, one of the addresses in urls
     integer :: attempts = 5            ! after a fault of server or line, with a pause that doubles
     integer(int64) :: limit = 300000000000_int64     ! nanoseconds for one attempt. 32 MiB take long on a slow line
@@ -56,6 +57,13 @@ contains
     end do
   end subroutine s3_open
 
+  subroutine s3_end_with(b, is_over)   ! a request that still sends ends when another thread sets it, and there is no other attempt
+    type(s3_bucket), intent(inout) :: b
+    logical, intent(in), target :: is_over
+    b%is_over => is_over
+    b%client%is_over => is_over
+  end subroutine s3_end_with
+
   integer function gateways(b)
     type(s3_bucket), intent(in) :: b
     integer :: i
@@ -83,6 +91,7 @@ contains
     if (.not. status%ok()) return
     call url_host(parts%host, parts%port, b%host)
     call client_open(b%client, parts%host, parts%port)
+    b%client%is_over => b%is_over
     b%client%connect_limit = connect_limit
     b%client%idle_limit = idle_limit
   end subroutine use_gateway
@@ -199,6 +208,9 @@ contains
         if (answer%status < 500 .and. answer%status /= 429) exit
       end if
       call client_close(b%client)
+      if (associated(b%is_over)) then
+        if (b%is_over) exit
+      end if
       if (attempt == 1 .and. .not. status%ok() .and. is_reused .and. status%code /= STD_ERR_BUSY) cycle  ! closed while it rested
       if (mod(preferred - 1, gateways(b)) + 1 == b%gateway) preferred = mod(b%gateway, gateways(b)) + 1
       if (attempt >= gateways(b) .and. attempt < b%attempts) call time_sleep(pause)

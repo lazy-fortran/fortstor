@@ -8,12 +8,13 @@ module layer_thread
   use layer_lock, only: hold, release, wait_for_wish, wish_upload, wait_for_upload, tell_change
   use layer_upload, only: upload_all
   use layered_disk, only: bytes_to_upload
+  use objects, only: end_puts
   implicit none
   private
   public :: start_uploads, stop_uploads, finish_upload
 
   integer(int64), parameter :: much = 16777216_int64, second = 1000000000_int64, often = 60*second, longest_pause = 60*second
-  integer, parameter :: most_threads = 8             ! a long line carries more over several connections. Some stay for readers
+  integer, parameter :: most_threads = 4             ! a long line carries more over several connections. The servers may be small
   type(background_t) :: background
   abstract interface
     recursive subroutine send_work()
@@ -33,10 +34,12 @@ contains
     is_done = status%ok()
   end subroutine start_uploads
 
-  subroutine stop_uploads()            ! a running upload ends first
+  subroutine stop_uploads()            ! what is on its way is sent again by the next program that opens the store
     shall_stop = .true.
+    call end_puts(.true.)
     call wish_upload()
     call background_wait(background)
+    call end_puts(.false.)
   end subroutine stop_uploads
 
   subroutine work(context)
