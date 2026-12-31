@@ -274,6 +274,9 @@ contains
       call put_number(b, 8*i - 3, m((blocks - 1)*words + i))
     end do
     call long_blake(b, 1024, key, 32)
+    do i = 1, words*(blocks + 3)       ! it says much about the password
+      m(i) = 0
+    end do
   end subroutine derive_key
 
   subroutine first_block(b, n, m)      ! the hash of all arguments stands in b(9:72)
