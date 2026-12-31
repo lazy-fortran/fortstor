@@ -42,6 +42,18 @@ done
 rate=$(sed -n 's/^reads per s: *\([0-9]*\).*/\1/p' "$folder/out")
 [ "$rate" -gt 200 ] || fail "$rate reads per s by 16 threads: they wait for each other"
 
+# Who goes through it once leaves nothing in the file, and what stands alone costs few bytes. A block would be 64 KiB
+sent() { kill -USR2 $server; sleep 1; tail -1 "$folder/port"; }
+rm "$store" "$store.journal"
+before=$(sent)
+"$stress" "$store" 64 once 100 3000 64 > "$folder/out" 2>&1 || fail "read once: $(cat "$folder/out")"
+grep '^read once' "$folder/out"
+read -r contents missed < <(sed -n 's/^read once: \([0-9]*\) .*not read: \([0-9]*\)$/\1 \2/p' "$folder/out")
+[ "$contents" -gt 0 ] && [ "$missed" = 0 ] || fail "$missed of $contents contents are not read"
+bytes=$((($(sent) - before)/contents))
+echo "bytes for each: $bytes, also for the lists that lead to it"
+[ "$bytes" -lt 40000 ] || fail "$bytes bytes from the bucket for each content of 3 KB"
+
 # What the store tells of its size, for a new one. The list of its objects is one more, and the file system adds some blocks
 in_objects() { kill -USR1 $server; sleep 1; tail -1 "$folder/port"; }
 before=$(in_objects)

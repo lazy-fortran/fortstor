@@ -1,14 +1,14 @@
 ! The list of objects that tells one state of a layered disk, and which objects lists need. The list has its mark, the number of the
 ! local device that wrote it, the next number of an object, the bytes of its middle part and this part: for each region its number,
-! length, number of pieces, and their starts and objects. A SHA-256 of all this follows
+! length, number of pieces, and their starts and objects. A SHA-256 of all this follows. And reading what a region has in objects
 module object_list
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, put_number, get_hash
   use layer_table, only: region_state
-  use objects, only: get_whole_object, object_there, object_missing
+  use objects, only: get_object, get_whole_object, object_there, object_missing
   implicit none
   private
-  public :: list_name, name_of, make_list, read_list, objects_of, is_in
+  public :: list_name, name_of, make_list, read_list, objects_of, is_in, fetch
 
   character(len=*), parameter :: list_name = 'now', list_mark = 'fslayer1'
 
@@ -148,4 +148,26 @@ contains
     r = .false.
     if (size(list) > 0) r = list(low) == object
   end function is_in
+  subroutine fetch(s, at, bytes, is_done, is_patient)            ! from the byte at of the region on. What was never uploaded is 0
+    type(region_state), intent(in) :: s
+    integer(int64), intent(in) :: at
+    character(len=1), intent(inout) :: bytes(:)
+    logical, intent(out) :: is_done
+    logical, intent(in), optional :: is_patient      ! as in objects
+    integer(int64) :: first, behind, i
+    integer :: j, answer
+    is_done = .true.
+    do i = max(1_int64, s%uploaded - at + 1), size(bytes)
+      bytes(i) = achar(0)
+    end do
+    do j = 1, s%pieces
+      first = max(at, s%start(j))
+      behind = s%uploaded
+      if (j < s%pieces) behind = s%start(j + 1)
+      behind = min(behind, at + size(bytes))
+      if (first >= behind) cycle
+      call get_object(name_of(s%object(j)), first - s%start(j), bytes(first - at + 1:behind - at), answer, is_patient)
+      is_done = is_done .and. answer == object_there
+    end do
+  end subroutine fetch
 end module object_list

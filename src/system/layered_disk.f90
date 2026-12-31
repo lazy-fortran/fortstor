@@ -9,8 +9,7 @@ module layered_disk
                          cut_region, add_piece, note_cut, note_bound, note_piece, note_remote, note_local, note_upload
   use local_device, only: is_device_empty, device_read, device_read_at_hand, device_write, device_sync, device_free, &
                           random_number_64
-  use object_list, only: name_of, read_list
-  use objects, only: get_object, object_there
+  use object_list, only: read_list, fetch
   use layer_lock, only: hold, release, wait_for_upload
   implicit none
   private
@@ -338,28 +337,6 @@ contains
     r = int(b/region_blocks)
     if (r > 1 .and. is_held(b + 1) .and. (b + 1)*block_bytes <= r*part_bytes + region(r + 1)%uploaded) call enter_block(b)
   end subroutine enter_if_clean
-
-  subroutine fetch(s, at, bytes, is_done)            ! from the byte at of the region on. What was never uploaded is 0
-    type(region_state), intent(in) :: s
-    integer(int64), intent(in) :: at
-    character(len=1), intent(inout) :: bytes(:)
-    logical, intent(out) :: is_done
-    integer(int64) :: first, behind, i
-    integer :: j, answer
-    is_done = .true.
-    do i = max(1_int64, s%uploaded - at + 1), size(bytes)
-      bytes(i) = achar(0)
-    end do
-    do j = 1, s%pieces
-      first = max(at, s%start(j))
-      behind = s%uploaded
-      if (j < s%pieces) behind = s%start(j + 1)
-      behind = min(behind, at + size(bytes))
-      if (first >= behind) cycle
-      call get_object(name_of(s%object(j)), first - s%start(j), bytes(first - at + 1:behind - at), answer)
-      is_done = is_done .and. answer == object_there
-    end do
-  end subroutine fetch
 
   ! ------ Writing
 

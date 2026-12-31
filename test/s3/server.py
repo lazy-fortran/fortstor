@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A small S3 server in memory for test/s3/s3.f90. It checks the signature of each request by itself, answers every fiftieth request
 with 503 and closes every eleventh connection after the answer without saying so. Prints its port, and on SIGUSR1 the bytes of all
-objects."""
+objects, on SIGUSR2 those of ranges that it has sent."""
 import hashlib
 import hmac
 import os
@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.sax.saxutils import escape
 
 KEY, SECRET = "some-key", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-objects, requests = {}, [0]
+objects, requests, sent = {}, [0], [0]
 DELAY = float(os.environ.get("DELAY", 0))         # seconds before each answer, as for a distant server
 
 
@@ -78,6 +78,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(404, b"<Error><Code>NoSuchKey</Code></Error>")
         if "Range" in self.headers:
             first, last = map(int, self.headers["Range"].removeprefix("bytes=").split("-"))
+            sent[0] += last + 1 - first
             return self.answer(206, objects[name][first:last + 1])
         return self.answer(200, objects[name])
 
@@ -94,4 +95,5 @@ class Handler(BaseHTTPRequestHandler):
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 print(server.server_address[1], flush=True)
 signal.signal(signal.SIGUSR1, lambda *_: print(sum(map(len, list(objects.values()))), flush=True))
+signal.signal(signal.SIGUSR2, lambda *_: print(sent[0], flush=True))
 server.serve_forever()

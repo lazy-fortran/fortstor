@@ -1,6 +1,7 @@
 ! Writes made-up contents into an open store, each under an address of 80 letters in a layered map, or checks them:
-! fortstor-stress FILE GIB write|check|read|missing|threads COUNT [LENGTH [CHANGE]]
+! fortstor-stress FILE GIB write|check|read|missing|threads|once COUNT [LENGTH [CHANGE]]
 ! threads: CHANGE threads read at the same time, and none waits for the bucket or opens a frame with the lock.
+! once: every COUNT-th content in order, CHANGE at a time, and none of them may stay in the file.
 ! With FORTSTOR_URL, FORTSTOR_BUCKET, FORTSTOR_REGION, FORTSTOR_KEY, FORTSTOR_SECRET, FORTSTOR_PREFIX and FORTSTOR_LOCAL_MIB in the
 ! environment everything lies in a bucket, and the file holds a limited part.
 ! May be killed at any moment. Afterwards everything up to the number that the name count leads to has to be there.
@@ -8,7 +9,7 @@ program stress
   use, intrinsic :: iso_fortran_env, only: int64, real64
   use, intrinsic :: iso_c_binding, only: c_ptr, c_loc, c_f_pointer
   use fortstd_parallel, only: background_t, background_start, background_wait, lock_t, lock_take, lock_give
-  use free_reads, only: parcel, parcel_opener, find_parcel, open_parcel
+  use free_reads, only: parcel, parcel_opener, find_parcel, open_parcel, load_parcels
   use cold_reads, only: disk_parts, only_present, take_missing, fetch_parts
   use store_disk, only: open_disk, open_layered_disk, close_disk, upload_disk, disk_use, bucket_place
   use byte_numbers, only: number_at, put_number, get_hash, are_equal
@@ -69,6 +70,7 @@ program stress
   if (what == 'read') call read_some(.false.)
   if (what == 'missing') call read_some(.true.)
   if (what == 'threads') call read_in_threads()
+  if (what == 'once') call read_once()
   is_done = .true.
   if (what == 'write') call upload_disk(is_done)
   if (.not. is_done) error stop 'the upload fails'
@@ -246,6 +248,66 @@ contains
     call system_clock(ticks)
     print '(3a, f9.1)', trim(what), ', us each: ', '', 1d6*real(ticks - begin, real64)/rate/max(1_int64, count)
   end subroutine read_some
+
+  subroutine read_once()               ! what stands in no bucket yet, or in pieces, counts as slow
+    type(parcel) :: x(batch)
+    type(parcel_opener) :: opener
+    integer(int64) :: before, seconds
+    integer :: round, slow
+    logical :: is_open(batch), is_found(batch)
+    slow = 0
+    seconds = 0
+    do i = 0, last/count - batch, batch
+      do k = 1, batch
+        call find_one((i + k)*count, x(k), is_found(k))
+      end do
+      call disk_use(before, stored)
+      call system_clock(begin)
+      is_open = .false.
+      do round = 1, 3
+        do k = 1, batch
+          if (is_found(k) .and. .not. is_open(k)) call open_one((i + k)*count, x(k), opener, is_open(k))
+        end do
+        if (all(is_open)) exit
+        call load_parcels(x, is_found .and. .not. is_open, opener)
+      end do
+      call system_clock(ticks)
+      seconds = seconds + ticks - begin
+      slow = slow + sum(merge(0, 1, is_open))
+      call disk_use(here, stored)
+      if (here /= before) error stop 'what is read once stays in the file'
+    end do
+    print '(a, i0, a, f9.1, a, i0)', 'read once: ', i, '  per s: ', i*real(rate, real64)/max(1_int64, seconds), '  not read: ', slow
+  end subroutine read_once
+
+  subroutine find_one(number, x, is_found)           ! the lists that lead to it may come to the file
+    integer(int64), intent(in) :: number
+    type(parcel), intent(out) :: x
+    logical, intent(out) :: is_found
+    type(disk_parts) :: parts
+    integer :: n, round
+    call make_content(number, n)
+    call get_hash(b(1:n), hash)
+    do round = 1, 64
+      call only_present(.true.)
+      call find_parcel(hash, x, is_found)
+      call only_present(.false.)
+      call take_missing(parts)
+      if (is_found .or. parts%count == 0) exit
+      call fetch_parts(parts, is_done)
+    end do
+  end subroutine find_one
+
+  subroutine open_one(number, x, opener, is_open)
+    integer(int64), intent(in) :: number
+    type(parcel), intent(inout) :: x
+    type(parcel_opener), intent(inout) :: opener
+    logical, intent(out) :: is_open
+    integer :: n
+    call make_content(number, n)
+    call open_parcel(x, opener, c(1:n), is_open)
+    if (is_open .and. .not. are_equal(b(1:n), c(1:n))) error stop 'a content has other bytes'
+  end subroutine open_one
 
   subroutine read_in_threads()
     type(background_t) :: threads(batch)

@@ -12,9 +12,11 @@ module objects
   public :: open_objects, put_object, get_object, get_whole_object, remove_object, list_objects, is_answering, &
             object_there, object_missing, object_failed
 
-  integer, parameter :: object_there = 0, object_missing = 1, object_failed = 2, connections = 16
+  integer, parameter :: object_there = 0, object_missing = 1, object_failed = 2, connections = 64
+  integer, parameter :: most_patient = 32            ! of the connections, so that others never wait behind all of these
   type(s3_bucket), target :: bucket(connections)
   logical :: is_taken(connections) = .false.
+  integer :: patient = 0               ! connections that patient requests have
   logical, protected :: is_answering = .true.        ! the bucket did what a request asked, and none that began later has failed
   integer(int64) :: begun(connections) = 0, last_answer = 0
   type(lock_t) :: lock
@@ -36,9 +38,17 @@ contains
     end do
   end subroutine open_objects
 
-  subroutine take(i)
+  subroutine take(i, is_patient)
     integer, intent(out) :: i
+    logical, intent(in), optional :: is_patient      ! nobody waits for the answer
+    logical :: has_limit
+    has_limit = .false.
+    if (present(is_patient)) has_limit = is_patient
     call lock_take(lock)
+    do while (has_limit .and. patient >= most_patient)
+      call bell_wait(bell, lock)
+    end do
+    if (has_limit) patient = patient + 1
     do
       do i = 1, connections
         if (.not. is_taken(i)) exit
@@ -51,9 +61,10 @@ contains
     call lock_give(lock)
   end subroutine take
 
-  subroutine give(i, status)
+  subroutine give(i, status, is_patient)
     integer, intent(in) :: i
     type(status_t), intent(in) :: status
+    logical, intent(in), optional :: is_patient
     call lock_take(lock)
     if (status%ok() .or. status%code == STD_ERR_NOT_FOUND) then
       is_answering = .true.
@@ -62,7 +73,8 @@ contains
       is_answering = .false.
     end if
     is_taken(i) = .false.
-    call bell_ring(bell)
+    if (present(is_patient)) patient = patient - merge(1, 0, is_patient)
+    call bell_ring(bell, for_all=.true.)             ! the first in the line may not be allowed yet
     call lock_give(lock)
   end subroutine give
 
@@ -80,18 +92,19 @@ contains
     is_done = status%ok()
   end subroutine put_object
 
-  subroutine get_object(name, first, b, answer)      ! as many bytes as b has, from the byte first on, which counts from 0
+  subroutine get_object(name, first, b, answer, is_patient)      ! as many bytes as b has, from the byte first on, which counts from 0
     character(len=*), intent(in) :: name
     integer(int64), intent(in) :: first
     character(len=1), intent(inout) :: b(:)
     integer, intent(out) :: answer
+    logical, intent(in), optional :: is_patient
     character(len=:), allocatable :: text
     type(status_t) :: status
     integer :: i, n
     n = size(b)
-    call take(i)
+    call take(i, is_patient)
     call s3_get(bucket(i), prefix//name, text, status, first, first + n - 1)
-    call give(i, status)
+    call give(i, status, is_patient)
     answer = answer_of(status)
     if (answer == object_there) then
       if (len(text) /= n) answer = object_failed

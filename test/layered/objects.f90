@@ -63,12 +63,14 @@ contains
     call call_hook(name == 'now', .true.)
     is_done = random(100) > 1          ! the answer may get lost
   end subroutine put_object
-  subroutine get_object(name, first, b, answer)
+  subroutine get_object(name, first, b, answer, is_patient)
     character(len=*), intent(in) :: name
     integer(int64), intent(in) :: first
     character(len=1), intent(inout) :: b(:)
     integer, intent(out) :: answer
+    logical, intent(in), optional :: is_patient
     integer :: i
+    associate (unused => is_patient); end associate
     answer = object_failed
     if (is_down .or. is_dead) return
     answer = object_missing
