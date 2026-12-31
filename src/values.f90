@@ -3,7 +3,7 @@
 module values
   use, intrinsic :: iso_fortran_env, only: int64
   use hashes, only: hash_state, start_hash, add_to_hash
-  use store_disk, only: disk_bytes, read_ahead
+  use store_disk, only: disk_bytes, read_ahead, give_back
   use blocks, only: place_of_part, keep_part
   use byte_numbers, only: number_at, put_number, get_hash, finish_hash, copy_part, clear_part
   use envelopes, only: kind_pack
@@ -67,6 +67,7 @@ module values
   character(len=1), allocatable :: known_hash(:)
   type(value_place) :: known(known_slots)
 
+  integer, parameter :: large = 262144               ! bytes that are worth giving back
   character(len=1), allocatable :: piece(:)          ! of the value that is being added
   character(len=1), allocatable :: rest(:)
   character(len=1), allocatable :: list(:)           ! of its pieces
@@ -468,6 +469,8 @@ contains
     if (is_cut) call put_record(kind_pieces, list(1:list_length), hash)
     if (.not. is_cut) call put_record(kind_bytes, piece(1:piece_length), hash)
     is_done = trouble == 0
+    if (piece_length > large) call give_back(piece)
+    piece_length = 0
   end subroutine end_value
 
   subroutine move_value(hash, place, is_node, is_done)         ! into the next pack
@@ -528,7 +531,11 @@ contains
     if (waiting_count == 0) return
     call write_one_pack(.false.)
     call write_one_pack(.true.)
-    if (trouble == 0) call forget_values()
+    if (trouble /= 0) return
+    call forget_values()
+    call give_back(content)
+    call give_back(packed)
+    call give_back(rest)
   end subroutine write_pack
 
   subroutine write_one_pack(is_node)   ! none if nothing waits for it

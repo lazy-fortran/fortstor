@@ -6,6 +6,7 @@ module store_disk
   private
   external :: put_byte
   public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, free_region, is_region_ready, open_disk, cut_power, &
+            give_back, give_back_numbers, &
             read_ahead, keep_near, forget_near, writes_left, damage_log, hide_log, damaged_kind, wipe, show_disk, random
 
   integer, parameter :: sector = 512, region = 67108864
@@ -79,6 +80,22 @@ contains
 
   subroutine forget_near()
   end subroutine forget_near
+
+  subroutine give_back(bytes)          ! a program must not read them again before it has written them
+    character(len=1), intent(inout) :: bytes(:)
+    integer :: i
+    do i = 1, size(bytes)
+      bytes(i) = achar(90)
+    end do
+  end subroutine give_back
+
+  subroutine give_back_numbers(numbers)
+    integer(int64), intent(inout) :: numbers(:)
+    integer :: i
+    do i = 1, size(numbers)
+      numbers(i) = 90
+    end do
+  end subroutine give_back_numbers
 
   subroutine write_disk(at, bytes, is_done)
     integer(int64), intent(in) :: at

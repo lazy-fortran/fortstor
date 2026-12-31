@@ -6,6 +6,7 @@ module frames
   use compression, only: compress, expand
   use packs, only: p, read_pack
   use blocks, only: read_chunk, keep_chunk, chunk_size
+  use store_disk, only: give_back
   implicit none
   private
   public :: frame_size, frame_head, largest_frame, put_frame, read_frame
@@ -13,6 +14,7 @@ module frames
   integer, parameter :: frame_size = 8192            ! a frame ends with the record that reaches it
   integer, parameter :: frame_head = 8               ! bytes of the records, bytes in the pack
   integer, parameter :: largest_frame = 4227072      ! with a piece of 4 MiB as the last record
+  integer, parameter :: large = 262144               ! bytes that are worth giving back
   character(len=1), allocatable :: packed(:), raw(:)
 
 contains
@@ -85,5 +87,6 @@ contains
       if (c /= first) call keep_chunk(p(n)%address + frame, c, raw(c*chunk_size + 1:min(records, (c + 1)*chunk_size)))
     end do
     call keep_chunk(p(n)%address + frame, first, raw(first*chunk_size + 1:min(records, (first + 1)*chunk_size)))
+    if (length > large) call give_back(packed)
   end subroutine expand_frame
 end module frames

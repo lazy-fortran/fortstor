@@ -4,6 +4,7 @@ module store_disk
   implicit none
   private
   public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, free_region, is_region_ready, open_disk, &
+            give_back, give_back_numbers, &
             read_ahead, keep_near, forget_near
 
   integer(int64), parameter :: of_a_stick = 98304_int64*512
@@ -77,6 +78,16 @@ contains
 
   subroutine forget_near()
   end subroutine forget_near
+
+  subroutine give_back(bytes)          ! their content is not needed any more. A system with little memory may take it
+    character(len=1), intent(inout) :: bytes(:)
+    if (size(bytes) < 0) stop 1
+  end subroutine give_back
+
+  subroutine give_back_numbers(numbers)
+    integer(int64), intent(inout) :: numbers(:)
+    if (size(numbers) < 0) stop 1
+  end subroutine give_back_numbers
 
   subroutine write_disk(at, bytes, is_done)
     integer(int64), intent(in) :: at
