@@ -8,13 +8,14 @@ module regions
   private
   public :: region_size, region_count, open_regions, take_all_regions, clear_marks, mark_region, region_of, take_region, &
             free_unused, take_place, continue_behind, is_being_written, free_regions, room_left, rest_of_region, next_place, &
-            for_packs, for_index, for_nodes
+            for_packs, for_index, for_nodes, hold_region, let_go
 
   integer(int64), parameter :: region_size = 67108864_int64
   integer, parameter :: reserved = 2                 ! regions 0 and 1 hold the start records
   integer, parameter :: for_packs = 1, for_index = 2, for_nodes = 3
   integer :: region_count = 0, free_regions = 0
   logical, allocatable :: is_used(:)                 ! region r has the place r + 1
+  logical, allocatable :: is_held(:)                 ! by the host, see hold_region
   logical, allocatable :: was_used(:)                ! since the device was told last that nothing needs it
   integer(int64) :: next_place(3) = [0, 0, 0]        ! 0: a new region is needed
 
@@ -29,8 +30,9 @@ contains
   subroutine open_regions()
     integer :: r
     region_count = int(disk_bytes()/region_size)
-    if (.not. allocated(is_used)) allocate (is_used(region_count), was_used(region_count))
+    if (.not. allocated(is_used)) allocate (is_used(region_count), was_used(region_count), is_held(region_count))
     do r = 1, region_count
+      is_held(r) = .false.
       was_used(r) = .true.
     end do
     next_place(for_packs) = 0
@@ -49,10 +51,11 @@ contains
 
   subroutine clear_marks()
     integer :: r
+    free_regions = 0
     do r = 1, region_count
-      is_used(r) = r <= reserved
+      is_used(r) = r <= reserved .or. is_held(r)
+      if (.not. is_used(r)) free_regions = free_regions + 1
     end do
-    free_regions = region_count - reserved
     do r = 1, 3                        ! the last one may be full, then next_place is behind it
       if (next_place(r) > 0) call mark_region(next_place(r) - 1)
     end do
@@ -80,6 +83,24 @@ contains
       return
     end do
   end subroutine take_region
+
+  ! The host gets a region for something that only counts until the store is opened again, such as pages of memory. No start record
+  ! names it, so it is free after that. What stands in it must not look like an envelope of this store. -1 if there is none
+  subroutine hold_region(address)
+    integer(int64), intent(out) :: address
+    call take_region(address)
+    if (address > 0) is_held(region_of(address) + 1) = .true.
+  end subroutine hold_region
+
+  subroutine let_go(address)           ! of a region that the host has held
+    integer(int64), intent(in) :: address
+    integer :: r
+    r = region_of(address) + 1
+    if (.not. is_held(r)) return
+    is_held(r) = .false.
+    is_used(r) = .false.
+    free_regions = free_regions + 1
+  end subroutine let_go
 
   subroutine free_unused()             ! regions that neither start record needs any more. The device can use their room
     integer :: r
