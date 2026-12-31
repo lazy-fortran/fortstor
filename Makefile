@@ -7,7 +7,7 @@ $(info removed module files of other builds: $(STRAY))
 $(shell rm -f $(STRAY))
 endif
 
-FFC_COMMIT := 51820642c0db3c24bcf5cec43c94ed5b758e1d25
+FFC_COMMIT := 725c6668eef6e4d236429f2271d79d82618a26e8
 FFC := build/ffc-$(FFC_COMMIT)
 F1 := $(FFC)/build/compiler/f1
 B := build/test
@@ -19,19 +19,18 @@ SEEDS ?= 50
 .PHONY: rescue test test-seeds test-format test-image test-rescue test-file test-s3 test-layered test-layered-disk $(TESTS:%=test-%)
 test: $(TESTS:%=test-%) test-format test-image test-rescue test-file test-s3 test-layered test-layered-disk $(KNOWN_SEEDS:%=test-seed-%)
 
-$(FFC)/Makefile:
+build/ffc-$(FFC_COMMIT)/bootstrap.sh:
 	@mkdir -p $(@D)
 	git -C $(@D) init -q
 	git -C $(@D) fetch -q --depth 1 https://github.com/lazy-fortran/ffc $(FFC_COMMIT)
 	git -C $(@D) -c advice.detachedHead=false checkout -q FETCH_HEAD
 	touch $@
-# Where fortseed lies there, with the starter and the assembler A2
-build/ffc.mk: $(FFC)/Makefile Makefile
+# Where fortseed lies there, and its folder with the starter and the assembler A2
+build/ffc.mk: $(FFC)/bootstrap.sh Makefile
 	@mkdir -p $(@D)
-	+$(MAKE) -C $(FFC) --no-print-directory -s build/compiler/f1 > /dev/null
-	echo "SEED := $$(echo $(FFC)/build/fortseed-*)" > $@
+	sh $(FFC)/bootstrap.sh f1
+	. $(abspath $(FFC))/build/compiler/places && echo "SEED := $$fortseed" > $@ && echo "CHAIN := $$chain" >> $@
 include build/ffc.mk
-CHAIN := $(SEED)/build/x86_64
 # What a program with this library supplies: SHA-256 and copies of bytes
 SUPPLIED := test/machine.f90 test/hashes.f90
 # Behind the text of every program that F1 translates
