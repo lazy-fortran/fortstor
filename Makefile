@@ -96,6 +96,7 @@ test-file:                             # the store in a file of Linux, as other 
 	bash test/file.sh
 
 test-s3: test-file                     # after it, since both use the build folder of fpm
+	fpm test pace --profile release
 	rm -f build/s3-port build/s3-frozen; python3 test/s3/server.py > build/s3-port & server=$$!; trap 'kill $$server $$frozen' EXIT; \
 	until [ -s build/s3-port ]; do sleep 0.1; done; python3 test/s3/frozen.py $$(cat build/s3-port) > build/s3-frozen & frozen=$$!; \
 	until [ -s build/s3-frozen ]; do sleep 0.1; done; fpm test s3 --profile release -- $$(cat build/s3-port build/s3-frozen)
