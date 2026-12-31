@@ -1,6 +1,7 @@
 ! Reads of values for a program with many threads that take most of their time without the lock of the program. With the lock:
 ! find_parcel. Then without it: open_parcel, which reads the disk, opens and expands. Meanwhile something else may have come to the
 ! place, or the block has gone to the bucket. The hash of the value tells, and then read_value has to do it with the lock.
+! Who reads each value only once calls load_parcels for those that open_parcel did not find on this computer, and opens them again
 module free_reads
   use, intrinsic :: iso_fortran_env, only: int64
   use byte_numbers, only: number_at, get_hash, are_equal, copy_part
@@ -8,13 +9,14 @@ module free_reads
   use compression, only: expand_with, expanding
   use envelopes, only: envelope, block_size, header_size, tag_size, unit, kind_pack, block_of, first_of_block, &
                        stored_size, open_header, open_block
+  use far_reads, only: far_bytes, load_far, copy_far
   use frames, only: frame_head, frame_size, largest_frame
   use packs, only: p
   use store_disk, only: read_here
   use values, only: value_place, find_value, read_record, kind_bytes
   implicit none
   private
-  public :: parcel, parcel_opener, find_parcel, open_parcel
+  public :: parcel, parcel_opener, find_parcel, open_parcel, load_parcels
 
   integer, parameter :: usual_blocks = 2             ! a frame of texts has about 4 KiB, wherever it begins
 
@@ -23,6 +25,7 @@ module free_reads
     character(len=1) :: hash(32)
     integer(int64) :: address = 0      ! of its pack
     integer :: pack_size = 0, frame = 0, position = 0, size = 0
+    integer :: behind = 0              ! the end of its frame, once the head has told it
     character(len=1), allocatable :: bytes(:)        ! the value, if it has no pack yet
   end type parcel
 
@@ -30,6 +33,7 @@ module free_reads
     private
     character(len=1), allocatable :: stored(:), part(:), records(:)
     type(expanding) :: work
+    type(far_bytes) :: far
   end type parcel_opener
 
 contains
@@ -56,7 +60,7 @@ contains
   end subroutine find_parcel
 
   subroutine open_parcel(x, o, bytes, is_done)       ! bytes: as many as the value has
-    type(parcel), intent(in) :: x
+    type(parcel), intent(inout) :: x
     type(parcel_opener), intent(inout) :: o
     character(len=1), intent(inout) :: bytes(:)
     logical, intent(out) :: is_done
@@ -69,6 +73,7 @@ contains
       return
     end if
     behind = min(x%pack_size, first_of_block(block_of(x%frame) + usual_blocks))
+    if (x%behind > 0) behind = x%behind
     call read_part(x, o, behind, is_done)
     if (.not. is_done) return
     first = x%frame - first_of_block(block_of(x%frame))
@@ -80,7 +85,8 @@ contains
     is_done = records >= 0 .and. records <= largest_frame .and. x%position + x%size <= records &
       .and. length >= 0 .and. length <= records .and. length <= x%pack_size - x%frame - frame_head
     if (.not. is_done) return
-    if (first + length > size(o%part)) call read_part(x, o, x%frame + frame_head + length, is_done)
+    x%behind = x%frame + frame_head + length
+    if (first + length > size(o%part)) call read_part(x, o, x%behind, is_done)
     if (.not. is_done) return
     if (length == records) then
       call copy_part(o%part, first + x%position + 1, bytes, 1, x%size)
@@ -97,6 +103,47 @@ contains
     is_done = are_equal(hash, x%hash)
   end subroutine open_parcel
 
+  subroutine load_parcels(x, is_wanted, is_patient, o)           ! their frames, as far as they are known. A long one may need a second time
+    type(parcel), intent(in) :: x(:)
+    logical, intent(in) :: is_wanted(:), is_patient  ! as in objects
+    type(parcel_opener), intent(inout) :: o
+    integer(int64) :: at(2*size(x)), length(2*size(x))
+    integer :: i, n, behind, first, bytes
+    n = 0
+    do i = 1, size(x)
+      if (.not. is_wanted(i) .or. allocated(x(i)%bytes) .or. x(i)%pack_size == 0) cycle
+      if (any(domain_key /= achar(0))) then
+        n = n + 1
+        at(n) = x(i)%address
+        length(n) = unit
+      end if
+      behind = x(i)%behind
+      if (behind == 0) behind = min(x(i)%pack_size, first_of_block(block_of(x(i)%frame) + usual_blocks))
+      call place_in_pack(x(i), behind, first, bytes)
+      n = n + 1
+      at(n) = x(i)%address + first
+      length(n) = bytes
+    end do
+    call load_far(o%far, at(:n), length(:n), is_patient)
+  end subroutine load_parcels
+
+  subroutine place_in_pack(x, behind, first, bytes)  ! of the whole blocks from its frame to this place in the content
+    type(parcel), intent(in) :: x
+    integer, intent(in) :: behind
+    integer, intent(out) :: first, bytes
+    first = block_of(x%frame)*block_size
+    bytes = min((block_of(behind - 1) + 1)*block_size, stored_size(x%pack_size)) - first
+  end subroutine place_in_pack
+
+  subroutine read_stored(far, at, bytes, is_done)
+    type(far_bytes), intent(in) :: far
+    integer(int64), intent(in) :: at
+    character(len=1), intent(inout), contiguous :: bytes(:)
+    logical, intent(out) :: is_done
+    call copy_far(far, at, bytes, is_done)
+    if (.not. is_done) call read_here(at, bytes, is_done)
+  end subroutine read_stored
+
   subroutine read_part(x, o, behind, is_done)        ! content of the pack from the block with the frame on, into part
     type(parcel), intent(in) :: x
     type(parcel_opener), intent(inout) :: o
@@ -104,19 +151,19 @@ contains
     logical, intent(out) :: is_done
     type(envelope) :: e
     character(len=1) :: head(unit)
-    integer :: b, first, last, at, n
+    integer :: b, first, last, at, n, place
     logical :: is_sealed
     first = block_of(x%frame)
     last = block_of(behind - 1)
-    n = min((last - first + 1)*block_size, stored_size(x%pack_size) - first*block_size)
+    call place_in_pack(x, behind, place, n)
     if (allocated(o%stored)) deallocate (o%stored, o%part)
     allocate (o%stored(n), o%part(min(x%pack_size, first_of_block(last + 1)) - first_of_block(first)))
     is_sealed = any(domain_key /= achar(0))
     is_done = .true.
-    if (is_sealed) call read_here(x%address, head, is_done)
+    if (is_sealed) call read_stored(o%far, x%address, head, is_done)
     if (is_done .and. is_sealed) call open_header(e, domain_key, kind_pack, head(1:header_size), is_done)
     if (is_done .and. is_sealed) is_done = e%size == x%pack_size
-    if (is_done) call read_here(x%address + int(first, int64)*block_size, o%stored, is_done)
+    if (is_done) call read_stored(o%far, x%address + place, o%stored, is_done)
     do b = first, last
       if (.not. is_done) return
       at = (b - first)*block_size
