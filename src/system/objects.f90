@@ -6,17 +6,18 @@ module objects
   use fortstd_status, only: status_t, STD_ERR_NOT_FOUND
   use fortstd_string, only: string_list_t
   use fortstd_system, only: time_steady
+  use request_pace, only: pace, learn
   use s3, only: s3_bucket, s3_open, s3_get, s3_put, s3_remove, s3_list
   implicit none
   private
   public :: open_objects, put_object, get_object, get_whole_object, remove_object, list_objects, is_answering, &
-            object_there, object_missing, object_failed
+            object_there, object_missing, object_failed, patient_limit
 
   integer, parameter :: object_there = 0, object_missing = 1, object_failed = 2, connections = 64
-  integer, parameter :: most_patient = 32            ! of the connections, so that others never wait behind all of these
   type(s3_bucket), target :: bucket(connections)
   logical :: is_taken(connections) = .false.
   integer :: patient = 0               ! connections that patient requests have
+  type(pace) :: allowed                ! for them, never all, so that others do not wait behind them
   logical, protected :: is_answering = .true.        ! the bucket did what a request asked, and none that began later has failed
   integer(int64) :: begun(connections) = 0, last_answer = 0
   type(lock_t) :: lock
@@ -45,7 +46,7 @@ contains
     has_limit = .false.
     if (present(is_patient)) has_limit = is_patient
     call lock_take(lock)
-    do while (has_limit .and. patient >= most_patient)
+    do while (has_limit .and. patient >= allowed%limit)
       call bell_wait(bell, lock)
     end do
     if (has_limit) patient = patient + 1
@@ -61,14 +62,20 @@ contains
     call lock_give(lock)
   end subroutine take
 
-  subroutine give(i, status, is_patient)
+  subroutine give(i, status, is_patient, bytes)
     integer, intent(in) :: i
     type(status_t), intent(in) :: status
     logical, intent(in), optional :: is_patient
+    integer, intent(in), optional :: bytes           ! of the answer
+    integer(int64) :: now
+    logical :: is_right
+    is_right = status%ok() .or. status%code == STD_ERR_NOT_FOUND
     call lock_take(lock)
-    if (status%ok() .or. status%code == STD_ERR_NOT_FOUND) then
+    now = time_steady()
+    if (present(bytes)) call learn(allowed, int(bytes, int64), begun(i), now, is_right)
+    if (is_right) then
       is_answering = .true.
-      last_answer = time_steady()
+      last_answer = now
     else if (begun(i) > last_answer) then            ! else it tells about a time before that answer
       is_answering = .false.
     end if
@@ -77,6 +84,12 @@ contains
     call bell_ring(bell, for_all=.true.)             ! the first in the line may not be allowed yet
     call lock_give(lock)
   end subroutine give
+
+  integer function patient_limit()     ! requests at the same time of which nobody waits for the answer
+    call lock_take(lock)
+    patient_limit = allowed%limit
+    call lock_give(lock)
+  end function patient_limit
 
   subroutine put_object(name, b, is_done)
     character(len=*), intent(in) :: name
@@ -92,7 +105,7 @@ contains
     is_done = status%ok()
   end subroutine put_object
 
-  subroutine get_object(name, first, b, answer, is_patient)      ! as many bytes as b has, from the byte first on, which counts from 0
+  subroutine get_object(name, first, b, answer, is_patient)      ! the bytes of b, from the byte first on, counted from 0
     character(len=*), intent(in) :: name
     integer(int64), intent(in) :: first
     character(len=1), intent(inout) :: b(:)
@@ -104,7 +117,7 @@ contains
     n = size(b)
     call take(i, is_patient)
     call s3_get(bucket(i), prefix//name, text, status, first, first + n - 1)
-    call give(i, status, is_patient)
+    call give(i, status, is_patient, n)
     answer = answer_of(status)
     if (answer == object_there) then
       if (len(text) /= n) answer = object_failed

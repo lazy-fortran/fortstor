@@ -23,5 +23,10 @@ name = "s3"
 source-dir = "test/s3"
 main = "s3.f90"
 
+[[test]]
+name = "pace"
+source-dir = "test/pace"
+main = "pace.f90"
+
 [extra.fo]
 raise-pins = true
