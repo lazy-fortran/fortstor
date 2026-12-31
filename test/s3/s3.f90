@@ -2,14 +2,15 @@
 ! test_s3 PORT FROZEN STOPPING, the last two are ports of test/s3/frozen.py
 program test_s3
   use, intrinsic :: iso_fortran_env, only: int64
-  use fortstd_status, only: status_t, STD_ERR_DENIED, STD_ERR_NOT_FOUND
+  use fortstd_status, only: status_t, STD_ERR_DENIED, STD_ERR_NOT_FOUND, STD_ERR_IO
   use fortstd_string, only: string_list_t
   use fortstd_system, only: time_steady
   use objects, only: open_objects, get_object, is_answering, object_failed, object_missing
-  use s3, only: s3_bucket, s3_open, s3_get, s3_put, s3_remove, s3_list, s3_signature, date_text
+  use s3, only: s3_bucket, s3_open, s3_end_with, s3_get, s3_put, s3_remove, s3_list, s3_signature, date_text
   implicit none
   character(len=*), parameter :: empty_hash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
   character(len=*), parameter :: secret = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
+  integer(int64), parameter :: second = 1000000000
   type(s3_bucket) :: b, stranger
   type(status_t) :: status
   type(string_list_t) :: names
@@ -100,6 +101,7 @@ program test_s3
 
   call check(asked('http://127.0.0.1:1', 'some place/none') == object_failed .and. .not. is_answering, 'the bucket is gone')
   call check(asked('http://127.0.0.1:'//trim(url), 'some place/none') == object_missing .and. is_answering, 'it is back')
+  call check_ended()
   call check_frozen()
   print '(a)', 'right: objects in a bucket'
 
@@ -113,6 +115,22 @@ contains
     call check(is_open, 'open the objects')
     call get_object(name, 0_int64, bytes, asked)
   end function asked
+
+  subroutine check_ended()             ! a program that ends does not wait for a large object, nor for other attempts
+    logical, target :: is_over
+    integer(int64) :: start
+    is_over = .true.
+    call s3_open(b, 'http://127.0.0.1:'//trim(url), 'pages', 'default', 'some-key', secret, status)
+    call s3_end_with(b, is_over)
+    start = time_steady()
+    call s3_put(b, 'ended', repeat('x', 33554432), status)
+    call check(status%code == STD_ERR_IO .and. time_steady() - start < second, 'an object that is given up')
+    is_over = .false.
+    call s3_get(b, 'ended', body, status)
+    call check(status%code == STD_ERR_NOT_FOUND, 'no part of it is there')
+    call s3_put(b, 'ended', 'whole', status)
+    call check(status%ok(), 'another try')
+  end subroutine check_ended
 
   subroutine check_frozen()            ! a gateway that keeps the connection, while the second one works
     character(len=:), allocatable :: large, gateways

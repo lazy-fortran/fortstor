@@ -7,11 +7,11 @@ module objects
   use fortstd_string, only: string_list_t
   use fortstd_system, only: time_steady
   use request_pace, only: pace, learn
-  use s3, only: s3_bucket, s3_open, s3_get, s3_put, s3_remove, s3_list
+  use s3, only: s3_bucket, s3_open, s3_end_with, s3_get, s3_put, s3_remove, s3_list
   implicit none
   private
   public :: open_objects, put_object, get_object, get_whole_object, remove_object, list_objects, is_answering, &
-            object_there, object_missing, object_failed, patient_limit
+            object_there, object_missing, object_failed, patient_limit, end_puts
 
   integer, parameter :: object_there = 0, object_missing = 1, object_failed = 2, connections = 64
   type(s3_bucket), target :: bucket(connections)
@@ -20,6 +20,7 @@ module objects
   type(pace) :: allowed                ! for them, never all, so that others do not wait behind them
   logical, protected :: is_answering = .true.        ! the bucket did what a request asked, and none that began later has failed
   integer(int64) :: begun(connections) = 0, last_answer = 0
+  logical, target :: is_ending = .false.             ! objects on their way to the bucket are given up
   type(lock_t) :: lock
   type(bell_t) :: bell
   character(len=:), allocatable :: prefix
@@ -36,8 +37,14 @@ contains
     do i = 1, connections              ! each connects when it is first needed
       call s3_open(bucket(i), url, name, region, key, secret, status)
       is_done = is_done .and. status%ok()
+      call s3_end_with(bucket(i), is_ending)
     end do
   end subroutine open_objects
+
+  subroutine end_puts(is_end)          ! an object is there as a whole or not at all, so nothing is lost but the time
+    logical, intent(in) :: is_end
+    is_ending = is_end
+  end subroutine end_puts
 
   subroutine take(i, is_patient)
     integer, intent(out) :: i
