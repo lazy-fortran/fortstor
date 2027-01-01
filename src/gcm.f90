@@ -69,7 +69,7 @@ contains
       k%factor(i) = achar(0)
     end do
     k%is_fast = can_seal() == 1
-    call encrypt(k%turn, k%factor)
+    call encrypt_block(k, k%factor)
   end subroutine start_gcm
 
   subroutine encrypt(turn, block)      ! 16 bytes
@@ -100,6 +100,22 @@ contains
     end do
   end subroutine encrypt
 
+  subroutine encrypt_block(k, block)   ! 16 bytes
+    type(gcm_key), intent(in) :: k
+    character(len=1), intent(inout) :: block(:)
+    character(len=1) :: b(16)
+    integer :: i
+    if (k%is_fast) then                ! the encrypted counter comes out where the bytes are 0
+      do i = 1, 16
+        b(i) = block(i)
+        block(i) = achar(0)
+      end do
+      call counter_blocks(k%turn, b, block)
+    else
+      call encrypt(k%turn, block)
+    end if
+  end subroutine encrypt_block
+
   ! ------ Counter mode
 
   subroutine set_counter(counter, nonce, n)
@@ -129,7 +145,7 @@ contains
     end if
     do i = done, (size(bytes) - 1)/16
       call set_counter(b, nonce, i + 2)
-      call encrypt(k%turn, b)
+      call encrypt_block(k, b)
       do at = 1, min(16, size(bytes) - 16*i)
         bytes(16*i + at) = achar(ieor(ichar(bytes(16*i + at)), ichar(b(at))))
       end do
@@ -190,13 +206,20 @@ contains
     type(gcm_key), intent(in) :: k
     character(len=1), intent(inout) :: sum(:)
     character(len=1), intent(in) :: bytes(:)
+    character(len=1) :: b(16)
     integer :: i, at, done
-    done = 0
-    if (k%is_fast .and. size(bytes) >= 16) then
+    if (k%is_fast) then
       done = size(bytes)/16
-      call multiply_blocks(k%factor, sum, bytes(1:16*done))
+      if (done > 0) call multiply_blocks(k%factor, sum, bytes(1:16*done))
+      if (16*done == size(bytes)) return
+      do i = 1, 16
+        b(i) = achar(0)
+        if (16*done + i <= size(bytes)) b(i) = bytes(min(16*done + i, size(bytes)))
+      end do
+      call multiply_blocks(k%factor, sum, b)
+      return
     end if
-    do i = done, (size(bytes) - 1)/16
+    do i = 0, (size(bytes) - 1)/16
       do at = 1, min(16, size(bytes) - 16*i)
         sum(at) = achar(ieor(ichar(sum(at)), ichar(bytes(16*i + at))))
       end do
@@ -219,7 +242,7 @@ contains
     call put_eight(b, 9, 8_int64*size(bytes))
     call add(k, tag, b)
     call set_counter(b, nonce, 1)
-    call encrypt(k%turn, b)
+    call encrypt_block(k, b)
     do i = 1, 16
       tag(i) = achar(ieor(ichar(tag(i)), ichar(b(i))))
     end do

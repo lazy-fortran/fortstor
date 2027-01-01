@@ -10,7 +10,7 @@ module blocks
   public :: open_blocks, forget_blocks, forget_place, set_domain_key, domain_key, read_part, read_header, read_envelope, &
             chunk_size, read_chunk, keep_chunk, slot_count, place_of_part, keep_part, is_readable
 
-  integer, parameter :: run_limit = 1048576/block_size, envelope_slots = 256
+  integer, parameter :: run_limit = 1048576/block_size, least_run = 131072/block_size, envelope_slots = 256
   integer :: slot_count = 67108864/block_size        ! blocks in memory. Less may be set before the start, at least 1024 for the largest frame
   integer, parameter :: chunk_size = block_size      ! of a frame that was expanded, see frames.f90
   integer(int64), parameter :: chunk_limit = 8388608/block_size         ! more than the chunks of a frame
@@ -22,6 +22,8 @@ module blocks
   type(envelope), allocatable :: e(:)                ! those that were read last
   integer(int64) :: e_address(envelope_slots)        ! -1: none
   integer :: e_kind(envelope_slots)
+  integer(int64) :: run_end = -1       ! address behind the blocks that were read last, and their number
+  integer :: run_length = 0
 
 contains
 
@@ -123,7 +125,8 @@ contains
       b = block_of(position + done)
       slot = slot_of(address + int(b, int64)*block_size)
       if (cached_block(slot) /= address + int(b, int64)*block_size) then
-        call load_blocks(address, s, b, block_of(min(behind, length) - 1), is_done)
+        call load_blocks(address, s, b, block_of(position + size(bytes) - 1), &
+                         block_of(min(behind, length) - 1), is_done)
       end if
       if (.not. is_done) return
       first = position + done - first_of_block(b)
@@ -167,13 +170,20 @@ contains
     is_done = e(s)%size == length
   end subroutine find_envelope
 
-  subroutine load_blocks(start, s, first, last, is_done)         ! the first and some that follow
+  ! The blocks from the first to the wanted one. Who reads on where the last run ended gets twice as many as that run had, so that
+  ! a whole file comes in few large runs, and a page here and there costs only itself
+  subroutine load_blocks(start, s, first, wanted, last, is_done)
     integer(int64), intent(in) :: start
-    integer, intent(in) :: s, first, last
+    integer, intent(in) :: s, first, wanted, last
     logical, intent(out) :: is_done
     integer(int64) :: address
-    integer :: b, behind, length, slot
-    behind = max(first, min(last, first + run_limit - 1))
+    integer :: b, behind, length, slot, count
+    count = max(wanted - first + 1, least_run)
+    address = start + int(first, int64)*block_size
+    if (address == run_end) count = max(count, 2*run_length)
+    behind = max(first, min(last, first + min(count, run_limit) - 1))
+    run_length = behind - first + 1
+    run_end = address + int(run_length, int64)*block_size
     length = whole_units((behind - first)*block_size + size_of_block(e(s), behind) + tag_size)
     if (first == 0) length = whole_units(behind*block_size + size_of_block(e(s), behind) + tag_size + header_size)
     length = min(length, (behind - first + 1)*block_size)

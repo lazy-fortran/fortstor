@@ -2,7 +2,7 @@
 program test_store
   use, intrinsic :: iso_fortran_env, only: int64
   use store_disk, only: open_disk, read_disk, write_disk, flush_disk, cut_power, writes_left, random, damage_log, hide_log, &
-                        damaged_kind, wipe
+                        damaged_kind, wipe, random_bytes, reads, bytes_read
   use processor_ffi, only: can_seal
   use byte_numbers, only: put_number, copy_part, are_equal, get_hash
   use writing, only: trouble, write_envelope, change_number
@@ -12,7 +12,7 @@ program test_store
   use maps, only: map_writer, start_map, add_to_map, end_map, map_reader, open_map, open_map_at, next_in_map, inline, hashed
   use key_pages, only: by_password, by_recovery, by_key, without_key, make_recovery_key, memory_blocks
   use envelopes, only: format_version, version_digit, kind_pack, kind_index
-  use blocks, only: domain_key, read_part
+  use blocks, only: domain_key, read_part, forget_blocks
   use names, only: set_name, remove_name, find_name, name_at, names_value, names_map, names_folder
   use store, only: make_store, find_version, open_store, commit, sum_up
   use recovery, only: recover_store
@@ -61,6 +61,7 @@ program test_store
   call pretend_older()
   call note('  password and recovery key')
   call compare_large()
+  call count_reads()
   call note('  large values')
   call compare_map()
   call note('  maps')
@@ -741,6 +742,35 @@ contains
     call read_value(hash, 4999999_int64, c(1:2), is_done)
     call check(.not. is_done, 'nothing is behind the end')
   end subroutine compare_large
+
+  subroutine count_reads()             ! a page here and there costs little, a whole value few questions
+    integer, parameter :: total = 4000000, step = 65536
+    character(len=1) :: hash(32), text(2)
+    integer :: at, length
+    logical :: is_done
+    call random_bytes(b(1:total))                    ! nothing to compress, which would join what stands together
+    call put_value(b(1:total), hash)
+    call give_text(names + 1, text)
+    call set_name(text, names_value, hash)
+    call commit(time, is_done)
+    call check(is_done, 'a value to count with')
+    call forget_blocks()
+    bytes_read = 0
+    call read_value(hash, 3000000_int64, c(1:4096), is_done)
+    call check(is_done .and. are_equal(c(1:4096), b(3000001:3004096)), 'a page of a value')
+    call check(bytes_read <= 400000, 'a page reads only what stands around it')
+    call forget_blocks()
+    reads = 0
+    do at = 0, total - 1, step
+      length = min(step, total - at)
+      call read_value(hash, int(at, int64), c(1:length), is_done)
+      call check(is_done .and. are_equal(c(1:length), b(at + 1:at + length)), 'a value from the start')
+    end do
+    call check(reads <= 20, 'a value from the start comes in large runs')
+    call remove_name(text)
+    call commit(time, is_done)
+    call check(is_done, 'nothing is left to count')
+  end subroutine count_reads
 
   subroutine compare_map()
     integer, parameter :: count = 20000
