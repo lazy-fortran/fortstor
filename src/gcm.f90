@@ -12,6 +12,7 @@ module gcm
   type :: gcm_key
     character(len=1) :: turn(240)      ! the 15 keys of the rounds
     character(len=1) :: factor(16)     ! for the sum: 0 encrypted
+    logical :: is_fast                 ! the processor has the instructions. Asking it costs a virtual machine more than a block
   end type gcm_key
 
   integer, parameter :: box(256) = [ &
@@ -67,6 +68,7 @@ contains
     do i = 1, 16
       k%factor(i) = achar(0)
     end do
+    k%is_fast = can_seal() == 1
     call encrypt(k%turn, k%factor)
   end subroutine start_gcm
 
@@ -120,7 +122,7 @@ contains
     character(len=1) :: b(16)
     integer :: i, at, done
     done = 0
-    if (can_seal() == 1 .and. size(bytes) >= 16) then
+    if (k%is_fast .and. size(bytes) >= 16) then
       done = size(bytes)/16
       call set_counter(b, nonce, 2)
       call counter_blocks(k%turn, b, bytes(1:16*done))
@@ -190,7 +192,7 @@ contains
     character(len=1), intent(in) :: bytes(:)
     integer :: i, at, done
     done = 0
-    if (can_seal() == 1 .and. size(bytes) >= 16) then
+    if (k%is_fast .and. size(bytes) >= 16) then
       done = size(bytes)/16
       call multiply_blocks(k%factor, sum, bytes(1:16*done))
     end if
