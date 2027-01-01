@@ -13,6 +13,7 @@ module values
   use sorted_runs, only: index_table, make_index_table, clear_index_table, add_entry, find_entry, is_index_full, &
                          double_memory, entry_size
   use index_files, only: index_block
+  use processor_ffi, only: can_seal, find_border
   use merges, only: flush_entries
   implicit none
   private
@@ -72,10 +73,11 @@ module values
   character(len=1), allocatable :: rest(:)
   character(len=1), allocatable :: list(:)           ! of its pieces
   integer :: piece_length, list_length, checked
-  integer(int64) :: high, low          ! halves of the sum h of the format, so that no sum overflows
+  integer(int64) :: cut(2)             ! the sum h of the format, and how many bytes the last search took
   logical :: is_cut
   type(hash_state) :: whole
-  integer(int64) :: gear_high(256), gear_low(256)
+  integer(int64) :: gear(256)          ! t of the format
+  logical :: has_search                ! the processor looks for borders
 
   integer, parameter :: list_slots = 8, list_limit = 16384
   character(len=1) :: listed_hash(32*list_slots)     ! values whose lists are known
@@ -98,12 +100,12 @@ contains
       files = int(min(16384_int64, 256 + disk_bytes()/(int(blocks, int64)*index_block)))
       filter = min(67108864_int64, disk_bytes()/1024)            ! bytes in memory
       filter = 1 + filter/(int(blocks, int64)*(index_block/entry_size))                            ! files
+      has_search = can_seal() == 1
       call make_index_table(values_index, index_memory, blocks, files, int(filter))
       do i = 0, 255
         b(1) = achar(i)
         call get_hash(b, hash)
-        gear_high(i + 1) = ishft(number_at(hash, 1), -32)
-        gear_low(i + 1) = iand(number_at(hash, 1), 4294967295_int64)
+        gear(i + 1) = number_at(hash, 1)
       end do
     end if
     call clear_index_table(values_index)
@@ -404,8 +406,7 @@ contains
     piece_length = 0
     list_length = 0
     checked = 0
-    high = 0
-    low = 0
+    cut(1) = 0
     call start_hash(whole)
   end subroutine start_value
 
@@ -424,25 +425,39 @@ contains
   end subroutine add_to_value
 
   subroutine cut_pieces()              ! as many as end in what there is
-    integer(int64), parameter :: half = 4294967295_int64
-    integer :: i, border, c
     do
-      border = 0
       if (checked == 0) checked = least_piece - 64   ! the bytes before leave no trace in the sum when a border is possible
-      do i = checked + 1, piece_length
-        c = ichar(piece(i)) + 1
-        low = 2*low + gear_low(c)
-        high = iand(2*high + gear_high(c) + ishft(low, -32), half)
-        low = iand(low, half)
-        if (i < least_piece) cycle
-        if (high < 4096 .or. i == largest_piece) border = i
-        if (border > 0) exit
+      do while (checked < piece_length)
+        if (has_search) then
+          call find_border(gear, cut, piece(checked + 1:piece_length))
+        else
+          call find_border_simply(piece(checked + 1:piece_length))
+        end if
+        checked = checked + int(cut(2))
+        if (checked >= least_piece .and. ishft(cut(1), -44) == 0 .or. checked == largest_piece) exit
       end do
-      if (piece_length > checked) checked = piece_length
-      if (border == 0) return
-      call end_piece(border)
+      if (checked < least_piece .or. ishft(cut(1), -44) /= 0 .and. checked < largest_piece) return
+      call end_piece(checked)
     end do
   end subroutine cut_pieces
+
+  subroutine find_border_simply(bytes)               ! find_border of processor_ffi.f90, in halves so that no sum overflows
+    character(len=1), intent(in) :: bytes(:)
+    integer(int64), parameter :: half = 4294967295_int64
+    integer(int64) :: high, low
+    integer :: i, c
+    high = ishft(cut(1), -32)
+    low = iand(cut(1), half)
+    do i = 1, size(bytes)
+      c = ichar(bytes(i)) + 1
+      low = 2*low + iand(gear(c), half)
+      high = iand(2*high + ishft(gear(c), -32) + ishft(low, -32), half)
+      low = iand(low, half)
+      cut(2) = i
+      if (high < 4096) exit
+    end do
+    cut(1) = ior(ishft(high, 32), low)
+  end subroutine find_border_simply
 
   subroutine end_piece(length)         ! the rest becomes the start of the next one
     integer, intent(in) :: length
@@ -457,8 +472,7 @@ contains
     call copy_part(rest, 1, piece, 1, piece_length - length)
     piece_length = piece_length - length
     checked = 0
-    high = 0
-    low = 0
+    cut(1) = 0
   end subroutine end_piece
 
   subroutine end_value(hash, is_done)

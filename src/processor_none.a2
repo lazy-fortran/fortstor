@@ -1,4 +1,4 @@
-! For a processor without instructions for gcm.f90 and argon2.f90
+! For a processor without instructions for gcm.f90, argon2.f90 and values.f90
 
 :x_can_seal                             ! t0 = can_seal()
 set t0 0
@@ -11,4 +11,7 @@ return
 return
 
 :x_mix_words                            ! call mix_words(z), never used
+return
+
+:x_find_border                          ! call find_border(gear, cut, bytes), never used
 return
