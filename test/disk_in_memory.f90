@@ -6,7 +6,7 @@ module store_disk
   private
   external :: put_byte
   public :: disk_bytes, read_disk, write_disk, flush_disk, random_bytes, free_region, is_region_ready, open_disk, cut_power, &
-            give_back, give_back_numbers, &
+            give_back, give_back_numbers, reads, bytes_read, &
             read_ahead, keep_near, forget_near, writes_left, damage_log, hide_log, damaged_kind, wipe, show_disk, random
 
   integer, parameter :: sector = 512, region = 67108864
@@ -20,6 +20,8 @@ module store_disk
   integer :: damaged_kind = 0          ! the next envelope of this kind gets a wrong bit, and the disk does not tell
   integer, parameter :: place_limit = 20000
   integer :: places(place_limit), lengths(place_limit), writes = 0       ! for show_disk
+  integer :: reads = 0
+  integer(int64) :: bytes_read = 0                                       ! both since somebody set them to 0
   integer(int64) :: last_change = 0, change_before = 0, hidden = -1              ! hidden: a place that cannot be read
 
 contains
@@ -66,6 +68,8 @@ contains
     is_done = at >= 0 .and. at + size(bytes) <= size(now) .and. mod(at, 4096_int64) == 0 .and. mod(size(bytes), 4096) == 0
     if (hidden >= at .and. hidden < at + size(bytes)) is_done = .false.
     if (is_done) call copy_part(now, int(at) + 1, bytes, 1, size(bytes))
+    reads = reads + 1
+    bytes_read = bytes_read + size(bytes)
   end subroutine read_disk
 
   subroutine read_ahead(at, length)    ! every place is equally near
