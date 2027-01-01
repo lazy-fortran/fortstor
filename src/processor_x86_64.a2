@@ -1,4 +1,4 @@
-! Encryption (gcm.f90) and the work for passwords (argon2.f90) with the instructions that processors have for it.
+! Encryption (gcm.f90), the work for passwords (argon2.f90) and the borders of pieces (values.f90) with the instructions that processors have for it.
 ! Arguments stand on the stack as described in docs/f1.md of ffc.
 ! Sources: Intel's manual, volume 2, AESENC and PCLMULQDQ. Gueron, Kounavis, Carry-Less Multiplication and Its Usage for
 ! Computing the GCM Mode (Intel 2010), for the multiplication and the reduction. RFC 9106, 3.5 and 3.6, for the last procedure.
@@ -403,4 +403,30 @@ return
 66 0f d4 db                             ! paddq xmm3, xmm3
 66 41 0f eb d0                          ! por xmm2, xmm8
 66 41 0f eb d9                          ! por xmm3, xmm9
+return
+
+:x_find_border                          ! call find_border(gear, cut, bytes)
+stack_to t1
+49 8b 79 18                             ! mov rdi, [r9+18]
+48 8b 3f                                ! mov rdi, [rdi]
+49 8b 51 10                             ! mov rdx, [r9+10]
+48 8b 12                                ! mov rdx, [rdx]
+4d 8b 49 08                             ! mov r9, [r9+8]
+49 8b 31                                ! mov rsi, [r9]
+49 8b 49 08                             ! mov rcx, [r9+8]
+48 8b 02                                ! mov rax, [rdx]
+45 31 c0                                ! xor r8d, r8d
+49 ba 00 00 00 00 00 10 00 00           ! movabs r10, 100000000000
+48 85 c9                                ! test rcx, rcx
+74 19                                   ! je end
+46 0f b6 1c 06                          ! next: movzx r11d, byte [rsi+r8]
+48 01 c0                                ! add rax, rax
+4a 03 04 df                             ! add rax, [rdi+r11*8]
+49 ff c0                                ! inc r8
+4c 39 d0                                ! cmp rax, r10
+72 05                                   ! jb end
+49 39 c8                                ! cmp r8, rcx
+72 e7                                   ! jb next
+48 89 02                                ! end: mov [rdx], rax
+4c 89 42 08                             ! mov [rdx+8], r8
 return

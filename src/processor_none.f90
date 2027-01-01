@@ -1,4 +1,4 @@
-! For a processor without instructions for gcm.f90 and argon2.f90, and for programs of other compilers
+! For a processor without instructions for gcm.f90, argon2.f90 and values.f90, and for programs of other compilers
 function can_seal() result(r)
   implicit none
   integer :: r
@@ -25,3 +25,12 @@ subroutine mix_words(z)
   integer(int64), intent(inout) :: z(:)
   z(1) = z(1)                                                    ! never called, see can_seal
 end subroutine mix_words
+
+subroutine find_border(gear, cut, bytes)
+  use, intrinsic :: iso_fortran_env, only: int64
+  implicit none
+  integer(int64), intent(in) :: gear(:)
+  integer(int64), intent(inout) :: cut(:)
+  character(len=1), intent(in) :: bytes(:)
+  if (size(gear) + size(bytes) > 0) cut(1) = cut(1)              ! never called, see can_seal
+end subroutine find_border
